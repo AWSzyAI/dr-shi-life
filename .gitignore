@@ -1,0 +1,7 @@
+# 个人数据：不进仓库
+data.json
+data *.json
+data (*).json
+private.json
+.DS_Store
+node_modules/

@@ -1,0 +1,32 @@
+# Dr.Shi Life
+
+为一个特定 Obsidian 库写的个人仪表盘插件（私有仓库）：待办卡片、思维导图看板、时间轴、重要×紧急四象限、日记入口、图片整理。
+
+## 安装
+
+把 `main.js`、`manifest.json`、`styles.css` 放进库的 `.obsidian/plugins/dr-shi-life/`，在设置里启用。也可以用 BRAT 从本仓库的 Release 安装（私有仓库需要在 BRAT 里填 GitHub token）。
+
+## 个人配置
+
+个人信息不进仓库。在插件目录新建 `private.json`（已在 `.gitignore`）：
+
+```json
+{
+  "displayName": "你的名字",
+  "bluxBoardUrl": "https://…/apps/deck/board/<id>",
+  "legacyPhdPath": "旧版单文件读博日记的路径.md"
+}
+```
+
+不填也能用：首页问候不带名字，「Blux 云看板」按钮会提示先填地址。
+
+## 开发
+
+源码是 `ui.js` 和几个数据模块（`data.js`、`todos.js`、`journal.js`、`collection.js`、`images.js`、`image-mover.js`），`main.js` 由构建脚本拼出来：
+
+```sh
+node --test *.test.cjs      # 测试
+node build.cjs --apply      # 生成 main.js
+```
+
+插件运行时的数据（`data.json`）和 iCloud 冲突副本都不进仓库。

@@ -1,0 +1,9 @@
+{
+  "id": "dr-shi-life",
+  "name": "Dr.Shi Life",
+  "version": "2.2.0",
+  "minAppVersion": "1.5.0",
+  "description": "Personal life dashboard for one Obsidian vault: Markdown task cards, mind-map board, timeline, importance–urgency quadrant, journals and image tidying.",
+  "author": "Dr.Shi",
+  "isDesktopOnly": false
+}
