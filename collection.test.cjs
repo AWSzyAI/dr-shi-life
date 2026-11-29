@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { CollectionData, normalizeCollectionURL } = require('./collection.js');
+const { CollectionData, normalizeCollectionURL, parseLinkInput } = require('./collection.js');
 const ROOT = '0-Inbox/信息收集';
 function setup(initial = {}) {
   const files = new Map(), contents = new Map(), reads = [], processes = [];
@@ -184,5 +184,43 @@ test('quoted owned property keys are recognized and unindented tags with colons 
   assert.equal(updated.raw.includes('"title":'), false);
   s.contents.set(entry.path, record().replace('title: "标题"', 'title: "标题"\n"title": duplicate'));
   assert.match((await s.data.list())[0].error, /重复/);
+});
+
+test('parseLinkInput extracts URL from any line and treats first remaining line as title and rest as content', () => {
+  // 1) title -> url -> context
+  assert.deepEqual(parseLinkInput('论文标题\nhttps://example.com/paper\n第一段\n第二段'), {
+    url: 'https://example.com/paper',
+    title: '论文标题',
+    notes: '第一段\n第二段',
+    tags: []
+  });
+  // 2) url -> title -> context
+  assert.deepEqual(parseLinkInput('https://example.com/paper\n论文标题\n第一段\n第二段'), {
+    url: 'https://example.com/paper',
+    title: '论文标题',
+    notes: '第一段\n第二段',
+    tags: []
+  });
+  // 3) title -> context -> url
+  assert.deepEqual(parseLinkInput('论文标题\n第一段\n第二段\nhttps://example.com/paper'), {
+    url: 'https://example.com/paper',
+    title: '论文标题',
+    notes: '第一段\n第二段',
+    tags: []
+  });
+  // URL-only, parentheses in URL, blank lines, and #tags (without matching URL fragments)
+  assert.deepEqual(parseLinkInput('\nhttps://en.wikipedia.org/wiki/Foo_(bar)#sec\n'), {
+    url: 'https://en.wikipedia.org/wiki/Foo_(bar)#sec',
+    title: '',
+    notes: '',
+    tags: []
+  });
+  assert.deepEqual(parseLinkInput('www.example.com/a\n\n标题 #科研\n\n正文一\n\n正文二 #方法'), {
+    url: 'https://www.example.com/a',
+    title: '标题 #科研',
+    notes: '正文一\n\n正文二 #方法',
+    tags: ['科研', '方法']
+  });
+  assert.throws(() => parseLinkInput('只有标题没有网址\n第二行内容'), /未检测到有效链接/);
 });
 

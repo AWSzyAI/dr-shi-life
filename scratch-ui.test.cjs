@@ -8,7 +8,7 @@ class Node{
 }
 function setup(path='0-Inbox/随手记/one.md',win){
  const module={exports:{}},shell=class{},notices=[];class Modal{constructor(){this.contentEl=new Node();this.contentEl.ownerDocument.defaultView=win;this.modalEl=new Node();}close(){this.closed=true;this.onClose();}}
- vm.runInNewContext(fs.readFileSync(__dirname+'/ui.js','utf8')+';module.exports={EntryEditModal};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal,PluginSettingTab:shell,Notice:class{constructor(s){notices.push(s);}},setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{},console,setTimeout,clearTimeout});
+ vm.runInNewContext(require('./build.cjs').readUiBundle()+';module.exports={EntryEditModal};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal,PluginSettingTab:shell,Notice:class{constructor(s){notices.push(s);}},setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{},console,setTimeout,clearTimeout});
  const drafts={},calls={deleted:0,updated:0,refreshed:0},entry={path,raw:'saved',body:'saved',created:'2026-09-24T00:00:00Z'};
  const plugin={getDraft:k=>drafts[k],setDraft:(k,v)=>{if(v===null)delete drafts[k];else drafts[k]=v;},saveState:async()=>{},data:{deleteScratch:async()=>{calls.deleted++;},updateEntry:async()=>{calls.updated++;}}};
  const view={app:{},plugin,contentEl:new Node(),openFile:async()=>{},refresh:async()=>{calls.refreshed++;}};

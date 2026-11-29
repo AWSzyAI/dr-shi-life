@@ -7,9 +7,19 @@ const NOTES_PATH = ROOT + '/导图节点.json';
 // SnC 轮转库的卡片：放在 SnC/待办/<分类>/，frontmatter 的 category 写裸分类名（SnC 自己的 Bases 表按它筛选），
 // output 相对 SnC 根目录（产出/…）。在看板里显示为分类「SnC/<分类>」。
 const SNC_PREFIX = 'SnC/', SNC_ROOT = 'SnC/待办', SNC_OUTPUT = 'SnC/产出';
+const BLUX_PREFIX = 'bluxob:', BLUX_CAT_PREFIX = 'BluxOb/', BLUX_MAX_BYTES = 512 * 1024;
 const ROOTS = [ROOT, SNC_ROOT];
 function rootOf(path) { return String(path || '').startsWith(SNC_ROOT + '/') ? SNC_ROOT : ROOT; }
 function isSncCategory(category) { return String(category || '').startsWith(SNC_PREFIX); }
+function isBluxCategory(category) { return String(category || '').startsWith(BLUX_CAT_PREFIX); }
+function bluxRelative(path) {
+  if (typeof path !== 'string' || !path.startsWith(BLUX_PREFIX)) return null;
+  const rel = path.slice(BLUX_PREFIX.length);
+  if (!rel || /[\x00-\x1f\u2028\u2029\\]/.test(rel) || !/\.md$/i.test(rel)) return null;
+  if (rel.split('/').some(part => !part || part === '.' || part === '..')) return null;
+  return rel;
+}
+function isBluxPath(path) { return bluxRelative(path) !== null; }
 // 看板里的分类 → 文件夹位置
 function locate(category) {
   const c = String(category || '');
@@ -88,12 +98,145 @@ function validOrder(value) {
   return Number.isSafeInteger(order) ? order : null;
 }
 
+function validWindow(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+}
+
+// 从「阶段窗口」里提取时间轴排序锚点（不虚构 due，仅用于把必然节点按序插进时间轴）。
+function parseWindowAnchor(windowText) {
+  const s = validWindow(windowText);
+  if (!s) return null;
+  const day = s.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (day) {
+    const iso = `${day[1]}-${String(Number(day[2])).padStart(2, '0')}-${String(Number(day[3])).padStart(2, '0')}`;
+    if (validDue(iso)) return { key: iso, groupKey: iso.slice(0, 7), groupLabel: `${day[1]} 年 ${Number(day[2])} 月`, precision: 'day' };
+  }
+  const month = s.match(/(\d{4})[-/.年](\d{1,2})(?!\d)/);
+  if (month && Number(month[2]) >= 1 && Number(month[2]) <= 12) {
+    const ym = `${month[1]}-${String(Number(month[2])).padStart(2, '0')}`;
+    return { key: `${ym}-32`, groupKey: ym, groupLabel: `${month[1]} 年 ${Number(month[2])} 月`, precision: 'month' };
+  }
+  const year = s.match(/\b(20\d{2})\b/);
+  if (year) {
+    return { key: `${year[1]}-13-00`, groupKey: year[1], groupLabel: `${year[1]} 年`, precision: 'year' };
+  }
+  return null;
+}
+
+// 把精确截止日（due）与已确定顺序但日期待定的必然节点（window / stage_order）合并为统一时间轴；
+// 既无 due 也无 window/stage_order 的卡片归入底部未设日期分区。
+function buildTimelineEntries(todos = []) {
+  const dated = [], rawMilestones = [], undated = [];
+  for (const todo of todos) {
+    if (todo.due) {
+      dated.push({
+        kind: 'due', todo, sortAnchor: todo.due, kindRank: 0, seqRank: 0,
+        groupKey: todo.due.slice(0, 7), groupLabel: `${todo.due.slice(0, 4)} 年 ${Number(todo.due.slice(5, 7))} 月`,
+        isSequence: false
+      });
+    } else if (todo.window || todo.stageOrder !== null && todo.stageOrder !== undefined) {
+      rawMilestones.push(todo);
+    } else {
+      undated.push(todo);
+    }
+  }
+
+  const ordered = rawMilestones.filter(t => t.stageOrder !== null && t.stageOrder !== undefined)
+    .sort((a, b) => a.stageOrder - b.stageOrder || a.title.localeCompare(b.title, 'zh-CN'));
+  const unordered = rawMilestones.filter(t => t.stageOrder === null || t.stageOrder === undefined);
+
+  const milestones = [];
+  let prevAnchor = null, seqIdx = 0;
+  for (const todo of ordered) {
+    const parsed = parseWindowAnchor(todo.window);
+    if (parsed && (!prevAnchor || parsed.key >= prevAnchor)) {
+      prevAnchor = parsed.key;
+      seqIdx = 0;
+      milestones.push({
+        kind: 'milestone', todo, sortAnchor: parsed.key, kindRank: 1, seqRank: 0,
+        groupKey: parsed.groupKey, groupLabel: parsed.groupLabel, isSequence: false
+      });
+    } else {
+      const anchor = prevAnchor || '9998-00-00';
+      seqIdx++;
+      milestones.push({
+        kind: 'milestone', todo, sortAnchor: anchor, kindRank: 2, seqRank: seqIdx,
+        groupKey: 'seq:' + anchor, groupLabel: '按序推进 · 日期待定', isSequence: true
+      });
+    }
+  }
+
+  for (const todo of unordered) {
+    const parsed = parseWindowAnchor(todo.window);
+    if (parsed) {
+      milestones.push({
+        kind: 'milestone', todo, sortAnchor: parsed.key, kindRank: 1, seqRank: 0,
+        groupKey: parsed.groupKey, groupLabel: parsed.groupLabel, isSequence: false
+      });
+    } else {
+      milestones.push({
+        kind: 'milestone', todo, sortAnchor: '9999-00-00', kindRank: 2, seqRank: 0,
+        groupKey: 'seq:tail', groupLabel: '按序推进 · 日期待定', isSequence: true
+      });
+    }
+  }
+
+  const entries = [...dated, ...milestones].sort((a, b) =>
+    a.sortAnchor.localeCompare(b.sortAnchor) ||
+    a.kindRank - b.kindRank ||
+    a.seqRank - b.seqRank ||
+    ((a.todo.stageOrder ?? Number.MAX_SAFE_INTEGER) - (b.todo.stageOrder ?? Number.MAX_SAFE_INTEGER)) ||
+    a.todo.title.localeCompare(b.todo.title, 'zh-CN')
+  );
+
+  return { entries, datedCount: dated.length, milestoneCount: milestones.length, undated };
+}
+
+function cleanCollapsedList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set(), out = [];
+  for (const v of raw) {
+    if (typeof v !== 'string' || !v || v.length > 600 || /[\x00-\x1f\u2028\u2029]/.test(v) || seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+    if (out.length >= 2000) break;
+  }
+  return out;
+}
+
+const DONE_RETENTION_SCOPES = ['all', 'snc', 'blux', 'yelab', 'zenglab'];
+
+function cleanDoneRetention(raw) {
+  const scopes = {};
+  for (const key of DONE_RETENTION_SCOPES) {
+    const cur = raw?.scopes?.[key];
+    if (!cur || typeof cur !== 'object') continue;
+    const norm = {
+      mode: ['days', 'manual', 'cutoff', 'none'].includes(cur.mode) ? cur.mode : 'days',
+      days: Number.isFinite(Number(cur.days)) && Number(cur.days) >= 1 ? Math.min(365, Math.round(Number(cur.days))) : 7,
+      cutoff: typeof cur.cutoff === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cur.cutoff) ? cur.cutoff : '',
+      resetAt: Number.isFinite(Number(cur.resetAt)) && Number(cur.resetAt) > 0 ? Math.floor(Number(cur.resetAt)) : 0,
+      hidden: cleanCollapsedList(cur.hidden).slice(0, 1000)
+    };
+    const isDefault = norm.mode === 'days' && norm.days === 7 && !norm.cutoff && !norm.resetAt && !norm.hidden.length;
+    if (!isDefault) scopes[key] = norm;
+  }
+  const doneAt = {};
+  for (const [k, v] of Object.entries(raw?.doneAt || {}).slice(0, 2000)) {
+    if (typeof k === 'string' && k.length > 0 && k.length <= 600 && !/[\x00-\x1f\u2028\u2029]/.test(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      doneAt[k] = Math.floor(v);
+    }
+  }
+  return { scopes, doneAt };
+}
+
 function cleanMapMeta(data) {
   const placements = {}, aliases = {};
-  for (const [path, id] of Object.entries(data?.placements || {})) if (typeof id === 'string' && id && inRoots(path)) placements[path] = id;
+  for (const [path, id] of Object.entries(data?.placements || {})) if (typeof id === 'string' && id && (inRoots(path) || isBluxPath(path))) placements[path] = id;
   for (const [key, name] of Object.entries(data?.aliases || {})) {
     const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-    if (text && /^(root|domain:[\w-]+|category:.+)$/.test(key)) aliases[key] = text;
+    if (text && /^(root(?::[\w-]+)?|domain:[\w-]+|category:.+)$/.test(key)) aliases[key] = text;
   }
   const labels = [], seen = new Set();
   for (const l of Array.isArray(data?.labels) ? data.labels : []) {
@@ -119,7 +262,11 @@ function cleanMapMeta(data) {
   const removedCategories = [...new Set((Array.isArray(data?.removedCategories) ? data.removedCategories : []).filter(c => typeof c === 'string' && safePath(ROOT + '/' + c, ROOT)))];
   // 在导图里删掉的领域（内置或自定义的 id）：只影响显示，文件夹等 Agent 在 update todo 时处理。
   const removedDomains = [...new Set((Array.isArray(data?.removedDomains) ? data.removedDomains : []).filter(d => typeof d === 'string' && /^[a-z][\w-]{0,40}$/.test(d)))];
-  return { placements, aliases, labels, domains, categoryDomains, order, removedCategories, removedDomains };
+  // 导图折叠记忆（跨设备同步）：领域 / 分类 / 节点 / 卡片键列表。
+  const collapsed = cleanCollapsedList(data?.collapsed);
+  // 已完成进度保留规则与汇报重置点（跨设备同步）。
+  const doneRetention = cleanDoneRetention(data?.doneRetention);
+  return { placements, aliases, labels, domains, categoryDomains, order, removedCategories, removedDomains, collapsed, doneRetention };
 }
 
 function validImportance(value) {
@@ -162,10 +309,19 @@ function sortByPriority(list, todayISO = today()) {
   return [...list].sort((a, b) => rank(a) - rank(b) || key.get(a) - key.get(b) || a.title.localeCompare(b.title, 'zh-CN'));
 }
 
+function titleSkeleton(value) {
+  return String(value || '').replace(/[\\/:*?"<>|#^[\]\s]+/g, '').toLowerCase();
+}
+
 function parseTodo(path, raw) {
   const { fields, body } = splitFrontmatter(raw);
   const name = path.split('/').pop().replace(/\.md$/i, '');
   const h1 = body.match(/^#\s+(.+?)\s*$/m);
+  const h1Text = h1 ? h1[1].trim() : '';
+  // 若卡片在外部/重命名后文件名已变，但正文 H1 仍停留在建卡时的旧名（与原 output 末段一致），则直接以新文件名为准。
+  const outputBase = typeof fields.output === 'string' && fields.output.trim() ? fields.output.trim().replace(/\/+$/, '').split('/').pop() : '';
+  const staleH1 = Boolean(h1Text && outputBase && titleSkeleton(h1Text) === titleSkeleton(outputBase) && titleSkeleton(name) !== titleSkeleton(h1Text));
+  const title = h1Text && !staleH1 ? h1Text : name;
   const snc = rootOf(path) === SNC_ROOT;
   // SnC 删除卡片时写 status: delete；在这里当作归档，不再出现在未完成里。
   const status = fields.status === 'delete' ? 'archived' : STATUSES.includes(fields.status) ? fields.status : 'todo';
@@ -173,9 +329,9 @@ function parseTodo(path, raw) {
   const detailBody = body.replace(/^#[ \t]+[^\r\n]*(?:\r?\n|$)/m, '');
   const detail = detailBody.trim() ? detailBody : '';
   return {
-    path, name, title: h1 ? h1[1] : name, status, category, domain: domainOf(category),
+    path, name, title, status, category, domain: domainOf(category),
     summary: fields.summary || detail.split(/\r?\n/).find(l => l.trim()) || '',
-    due: validDue(fields.due), order: validOrder(fields.order), bucket: BUCKET_IDS.includes(fields.bucket) ? fields.bucket : '', importance: validImportance(fields.importance), urgency: validImportance(fields.urgency), label: /^[\w-]{1,40}$/.test(fields.label || '') ? fields.label : '', code: fields.code || '', priority: fields.priority === 'high' ? 'high' : '',
+    due: validDue(fields.due), window: validWindow(fields.window), stageOrder: validOrder(fields.stage_order), order: validOrder(fields.order), bucket: BUCKET_IDS.includes(fields.bucket) ? fields.bucket : '', importance: validImportance(fields.importance), urgency: validImportance(fields.urgency), label: /^[\w-]{1,40}$/.test(fields.label || '') ? fields.label : '', code: fields.code || '', priority: fields.priority === 'high' ? 'high' : '',
     output: snc ? (fields.output ? (fields.output.startsWith(SNC_PREFIX) ? fields.output : SNC_PREFIX + fields.output) : `${SNC_OUTPUT}/${category.slice(SNC_PREFIX.length)}/${name}`) : (fields.output || `${OUTPUT_ROOT}/${category}/${name}`),
     created: fields.created || '', updated: fields.updated || '', detail
   };
@@ -205,7 +361,10 @@ function setFields(raw, values) {
   const eol = text.match(/\r\n|\n/)?.[0] || '\n';
   const m = text.match(/^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/);
   const render = (k, v) => `${k}: ${/^[\w.:-]*$/.test(v) ? v : JSON.stringify(v)}`;
-  if (!m) return `---${eol}${Object.entries(values).map(([k, v]) => render(k, v)).join(eol)}${eol}---${eol}${text}`;
+  if (!m) {
+    const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '', rest = bom ? text.slice(1) : text;
+    return `${bom}---${eol}${Object.entries(values).map(([k, v]) => render(k, v)).join(eol)}${eol}---${eol}${rest}`;
+  }
   const lines = m[2].split(/\r?\n/);
   const left = { ...values };
   const updated = lines.map(line => {
@@ -238,15 +397,122 @@ function sortTodos(a, b) {
 }
 
 class TodoData {
-  constructor(app) { this.app = app; }
+  constructor(app, options = {}) {
+    this.app = app;
+    this._includeBlux = Boolean(options.includeBlux || options.bluxRoot);
+    this._bluxRootOption = options.bluxRoot || null;
+    this._bluxFs = options.bluxFs || null;
+    this._bluxPath = options.bluxPath || null;
+    this._bluxLocks = new Map();
+    this._selfRenamedPaths = new Map();
+    this._fileCache = new Map();
+    this._bluxCache = new Map();
+  }
+
+  invalidate(path) {
+    if (path === undefined) {
+      this._fileCache.clear();
+      this._bluxCache.clear();
+      return;
+    }
+    const rel = bluxRelative(path);
+    if (rel) this._bluxCache.delete(rel);
+    else this._fileCache.delete(path);
+  }
 
   files() { return this.app.vault.getMarkdownFiles().filter(f => inRoots(f.path)); }
 
+  async getBluxEnv() {
+    if (!this._includeBlux) return null;
+    try {
+      const fs = this._bluxFs || require('node:fs/promises');
+      const path = this._bluxPath || require('node:path');
+      let root = typeof this._bluxRootOption === 'function' ? await this._bluxRootOption() : this._bluxRootOption;
+      if (!root) root = await resolveBluxVaultRoot(fs, path, require('node:os'));
+      if (!root) return null;
+      const st = await fs.lstat(root).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+      if (!st?.isDirectory() || st.isSymbolicLink()) return null;
+      return { root: path.resolve(root), fs, path };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async withBluxLock(key, fn) {
+    const prev = this._bluxLocks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const tail = prev.then(() => gate, () => gate);
+    this._bluxLocks.set(key, tail);
+    await prev.catch(() => {});
+    try { return await fn(); }
+    finally {
+      release();
+      if (this._bluxLocks.get(key) === tail) this._bluxLocks.delete(key);
+    }
+  }
+
+  async processBluxFile(todoPath, transform) {
+    const rel = bluxRelative(todoPath);
+    if (!rel) throw new Error('BluxOb 卡片路径无效。');
+    const env = await this.getBluxEnv();
+    if (!env?.root) throw new Error('找不到 BluxOb 库目录，无法保存修改。');
+    return this.withBluxLock(todoPath, async () => {
+      const { fs, path, root } = env;
+      const { full, stat } = await assertNoSymlinks(root, rel, fs, path);
+      if (!stat) throw new Error('找不到这张 BluxOb 卡片，请刷新后重试。');
+      const constants = require('node:fs').constants;
+      const fh = await fs.open(full, constants.O_RDWR | (constants.O_NOFOLLOW || 0));
+      try {
+        const raw = await fh.readFile('utf8');
+        const next = transform(raw);
+        if (typeof next !== 'string') throw new Error('卡片写入内容无效。');
+        if (next === raw) return raw;
+        const buf = Buffer.from(next, 'utf8');
+        await fh.truncate(0);
+        let offset = 0;
+        while (offset < buf.length) {
+          const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, offset);
+          offset += bytesWritten;
+        }
+        return next;
+      } finally {
+        await fh.close();
+      }
+    });
+  }
+
+  async processCard(path, transform) {
+    this.invalidate(path);
+    if (isBluxPath(path)) return this.processBluxFile(path, transform);
+    const out = await this.app.vault.process(this.file(path), transform);
+    this.invalidate(path);
+    return out;
+  }
+
   async list() {
     const files = this.files();
+    const livePaths = new Set();
     const out = [];
     for (let i = 0; i < files.length; i += 16) {
-      out.push(...await Promise.all(files.slice(i, i + 16).map(async f => parseTodo(f.path, await this.app.vault.read(f)))));
+      out.push(...await Promise.all(files.slice(i, i + 16).map(async f => {
+        livePaths.add(f.path);
+        const hasSig = Number.isFinite(f.stat?.mtime) && Number.isFinite(f.stat?.size);
+        const sig = hasSig ? `${f.stat.mtime}:${f.stat.size}` : '';
+        const cached = hasSig ? this._fileCache.get(f.path) : null;
+        if (cached && cached.sig === sig) return { ...cached.todo };
+        const parsed = parseTodo(f.path, await this.app.vault.read(f));
+        if (hasSig) this._fileCache.set(f.path, { sig, todo: parsed });
+        return { ...parsed };
+      })));
+    }
+    for (const key of this._fileCache.keys()) if (!livePaths.has(key)) this._fileCache.delete(key);
+    if (this._includeBlux) {
+      const env = await this.getBluxEnv();
+      if (env?.root) {
+        const blux = await readBluxTasks(env.root, env.fs, env.path, this._bluxCache);
+        out.push(...blux.tasks);
+      }
     }
     // 先保留原来跨分类的位置，再分别排列每列，避免混合分类比较器产生循环排序。
     out.sort(legacySortTodos);
@@ -285,33 +551,57 @@ class TodoData {
 
   async setStatus(todo, status) {
     if (!STATUSES.includes(status)) throw new Error('状态无效。');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, { status, updated: today() }));
+    return this.processCard(todo.path, raw => setFields(raw, { status, updated: today() }));
   }
   // 导图里的文字节点（不是任务卡）：存在 待办/导图节点.json。读失败返回 null，界面据此拒绝写入，避免覆盖。
   get notesPath() { return NOTES_PATH; }
   async loadNotes() {
     const adapter = this.app.vault.adapter;
     this.mapMeta = cleanMapMeta({});
+    this.mapHasCollapsed = false;
+    this.mapHasDoneRetention = false;
     if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) return [];
     try {
       const data = JSON.parse(await adapter.read(NOTES_PATH));
       const nodes = Array.isArray(data) ? data : data?.nodes;
       if (!Array.isArray(nodes)) return null;
+      this.mapHasCollapsed = !Array.isArray(data) && Array.isArray(data?.collapsed);
+      this.mapHasDoneRetention = !Array.isArray(data) && Boolean(data?.doneRetention && typeof data.doneRetention === 'object' && !Array.isArray(data.doneRetention));
       this.mapMeta = cleanMapMeta(Array.isArray(data) ? {} : data);
-      return nodes.filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string');
+      return nodes
+        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
+        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
     } catch (error) { console.error('[dr-shi-life] 导图节点读取失败', error); return null; }
   }
   async saveNotes(nodes) {
-    const clean = nodes.map(n => ({ id: n.id, text: String(n.text).slice(0, 500), parent: { kind: n.parent.kind, key: n.parent.key } }));
+    const clean = nodes.map(n => {
+      const out = { id: n.id, text: String(n.text).slice(0, 500), parent: { kind: n.parent.kind, key: n.parent.key } };
+      if (n.done === true) out.done = true;
+      return out;
+    });
     const meta = cleanMapMeta(this.mapMeta || {});
-    const body = JSON.stringify({ about: '待办看板思维导图里的文字节点（不是任务卡）。parent.kind: domain | category | task | note；同一父节点下按数组顺序排列。placements：任务卡路径 → 挂在哪个文字节点（节点 id）或领域（domain:<id>）下，只影响导图显示，不移动文件。order：导图里兄弟节点的手动顺序。removedCategories / removedDomains：导图里已删除的分类和领域（只影响显示，文件夹待 Agent 整理）；里面没挂到别处的卡片显示在「待安置」（placements 值 domain:inbox）。aliases：root / domain:<id> / category:<路径> 的显示名。labels：四象限的颜色标签，卡片 frontmatter 的 label 写标签 id。domains：自定义领域，prefixes 是归入它的分类路径前缀；proposed=true 表示还只是提议，等 Agent 按 Agent/任务包/待办整理.md 落实。categoryDomains：分类 → 导图里拖到的领域 id，文件夹还没搬，同样等 Agent 落实。', nodes: clean, placements: meta.placements, aliases: meta.aliases, labels: meta.labels, domains: meta.domains, categoryDomains: meta.categoryDomains, order: meta.order, removedCategories: meta.removedCategories, removedDomains: meta.removedDomains }, null, 1) + '\n';
+    this.mapMeta = meta;
+    const body = JSON.stringify({ about: '待办看板思维导图里的文字节点（不是任务卡）。parent.kind: domain | category | task | note；同一父节点下按数组顺序排列；done: true 表示该文字节点已勾选完成（导图里显示删除线）。placements：任务卡路径 → 挂在哪个文字节点（节点 id）、领域（domain:<id>）或父任务卡（task:<路径>）下，只影响导图显示，不移动文件。order：导图里兄弟节点的手动顺序。removedCategories / removedDomains：导图里已删除的分类和领域（只影响显示，文件夹待 Agent 整理）；里面没挂到别处的卡片显示在「待安置」（placements 值 domain:inbox）。aliases：root / domain:<id> / category:<路径> 的显示名。labels：四象限的颜色标签，卡片 frontmatter 的 label 写标签 id。domains：自定义领域，prefixes 是归入它的分类路径前缀；proposed=true 表示还只是提议，等 Agent 按 Agent/任务包/待办整理.md 落实。categoryDomains：分类 → 导图里拖到的领域 id，文件夹还没搬，同样等 Agent 落实。collapsed：思维导图折叠状态（跨设备同步）。doneRetention：已完成进度保留规则与汇报重置点（跨设备同步）。', nodes: clean, placements: meta.placements, aliases: meta.aliases, labels: meta.labels, domains: meta.domains, categoryDomains: meta.categoryDomains, order: meta.order, removedCategories: meta.removedCategories, removedDomains: meta.removedDomains, collapsed: meta.collapsed, doneRetention: meta.doneRetention }, null, 1) + '\n';
     await this.app.vault.adapter.write(NOTES_PATH, body);
+    this.mapHasCollapsed = true;
+    this.mapHasDoneRetention = true;
   }
 
-  // 改标题：同时改 H1 和文件名（同目录不重名），产出目录不动。返回新路径。
+  // 改标题：同时改 H1 和文件名（同目录不重名），产出目录不动。BluxOb 卡片按原库目录规范只改 H1，不重命名文件以保 Deck 绑定。返回新路径。
   async rename(todo, title) {
     const name = cleanName(title);
+    if (isBluxPath(todo.path)) {
+      await this.processBluxFile(todo.path, raw => {
+        const text = String(raw);
+        const fm = text.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/);
+        const head = fm ? fm[0] : '', body = text.slice(head.length);
+        const next = /^#[ \t]+[^\r\n]*$/m.test(body) ? body.replace(/^#[ \t]+[^\r\n]*$/m, `# ${name}`) : `# ${name}\n\n${body}`;
+        return setFields(head + next, { updated: today() });
+      });
+      return todo.path;
+    }
     const f = this.file(todo.path);
+    this.invalidate(todo.path);
     await this.app.vault.process(f, raw => {
       const text = String(raw);
       const fm = text.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/);
@@ -326,26 +616,120 @@ class TodoData {
       const path = `${folder}/${base}.md`;
       if (path === f.path) return f.path;
       if (this.app.vault.getAbstractFileByPath(path)) continue;
+      this._selfRenamedPaths?.set(path, Date.now() + 2500);
       if (this.app.fileManager?.renameFile) await this.app.fileManager.renameFile(f, path); else await this.app.vault.rename(f, path);
+      this.invalidate(path);
       return path;
     }
+  }
+
+  // 在 Obsidian 编辑器里直接重命名待办笔记文件时：自动同步正文第一行 H1 标题，并迁移 导图节点.json 里的路径引用。
+  async syncExternalRename(file, oldPath) {
+    if (!file || typeof oldPath !== 'string' || !file.path || file.path === oldPath) return false;
+    this.invalidate(oldPath);
+    this.invalidate(file.path);
+    if (!inRoots(file.path) || !inRoots(oldPath) || file.extension !== 'md') return false;
+    const until = this._selfRenamedPaths?.get(file.path);
+    if (until) {
+      this._selfRenamedPaths.delete(file.path);
+      if (Date.now() <= until) return false;
+    }
+    let changed = false;
+    const oldBase = oldPath.split('/').pop().replace(/\.md$/i, '');
+    const newBase = String(file.basename || file.path.split('/').pop().replace(/\.md$/i, '')).trim();
+    if (newBase && newBase !== oldBase && typeof this.app.vault.process === 'function') {
+      await this.app.vault.process(file, raw => {
+        const text = String(raw);
+        const fm = text.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/);
+        const head = fm ? fm[0] : '', body = text.slice(head.length);
+        const h1 = body.match(/^#[ \t]+([^\r\n]*)$/m);
+        if (!h1 || h1[1].trim() === newBase) return raw;
+        changed = true;
+        const nextBody = body.replace(/^#[ \t]+[^\r\n]*$/m, `# ${newBase}`);
+        return setFields(head + nextBody, { updated: today() });
+      });
+    }
+    if (await this.migrateMapPath(oldPath, file.path)) changed = true;
+    return changed;
+  }
+
+  async migrateMapPath(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return false;
+    const notes = await this.loadNotes();
+    if (!Array.isArray(notes)) return false;
+    let dirty = false;
+    const meta = this.mapMeta || cleanMapMeta({});
+    if (meta.placements[oldPath]) {
+      meta.placements[newPath] = meta.placements[oldPath];
+      delete meta.placements[oldPath];
+      dirty = true;
+    }
+    const oldTaskRef = 'task:' + oldPath, newTaskRef = 'task:' + newPath;
+    for (const [p, v] of Object.entries(meta.placements)) {
+      if (v === oldTaskRef) {
+        meta.placements[p] = newTaskRef;
+        dirty = true;
+      }
+    }
+    for (const n of notes) {
+      if (n.parent?.kind === 'task' && n.parent.key === oldPath) {
+        n.parent.key = newPath;
+        dirty = true;
+      }
+    }
+    const oldTaskKey = 'task:' + oldPath, newTaskKey = 'task:' + newPath;
+    if (meta.order[oldTaskKey]) {
+      meta.order[newTaskKey] = meta.order[oldTaskKey];
+      delete meta.order[oldTaskKey];
+      dirty = true;
+    }
+    for (const [k, list] of Object.entries(meta.order)) {
+      if (Array.isArray(list) && list.includes(oldTaskKey)) {
+        meta.order[k] = list.map(v => v === oldTaskKey ? newTaskKey : v);
+        dirty = true;
+      }
+    }
+    if (Array.isArray(meta.collapsed) && meta.collapsed.includes(oldTaskKey)) {
+      meta.collapsed = meta.collapsed.map(v => v === oldTaskKey ? newTaskKey : v);
+      dirty = true;
+    }
+    if (meta.doneRetention?.doneAt?.[oldPath]) {
+      meta.doneRetention.doneAt[newPath] = meta.doneRetention.doneAt[oldPath];
+      delete meta.doneRetention.doneAt[oldPath];
+      dirty = true;
+    }
+    for (const sc of Object.values(meta.doneRetention?.scopes || {})) {
+      if (Array.isArray(sc?.hidden) && sc.hidden.includes(oldPath)) {
+        sc.hidden = sc.hidden.map(p => p === oldPath ? newPath : p);
+        dirty = true;
+      }
+    }
+    if (dirty) await this.saveNotes(notes);
+    return dirty;
   }
 
   async setDue(todo, due = '') {
     const clean = typeof due === 'string' ? due.trim() : '';
     if (clean && !validDue(clean)) throw new Error('截止日期应为有效的 YYYY-MM-DD 日期。');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, { due: clean, updated: today() }));
+    return this.processCard(todo.path, raw => setFields(raw, { due: clean, updated: today() }));
+  }
+
+  async setTimeline(todo, { window: win = '', stageOrder = '' } = {}) {
+    const cleanWin = validWindow(typeof win === 'string' ? win : '');
+    const rawOrder = stageOrder === '' || stageOrder === null || stageOrder === undefined ? '' : String(stageOrder).trim();
+    if (rawOrder && validOrder(rawOrder) === null) throw new Error('阶段顺序号应为非负整数。');
+    return this.processCard(todo.path, raw => setFields(raw, { window: cleanWin, stage_order: rawOrder, updated: today() }));
   }
 
   async setBucket(todo, bucket = '') {
     if (bucket && !BUCKET_IDS.includes(bucket)) throw new Error('分区无效。');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, { bucket, updated: today() }));
+    return this.processCard(todo.path, raw => setFields(raw, { bucket, updated: today() }));
   }
 
   async setImportance(todo, importance) {
     const n = Math.round(Number(importance));
     if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error('重要性应在 0 到 100 之间。');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, { importance: String(n), updated: today() }));
+    return this.processCard(todo.path, raw => setFields(raw, { importance: String(n), updated: today() }));
   }
 
   // 只删空的分类目录（里面没有任何文件），移到本库回收站。
@@ -359,7 +743,7 @@ class TodoData {
 
   async setLabel(todo, label = '') {
     if (label && !/^[\w-]{1,40}$/.test(label)) throw new Error('标签无效。');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, { label, updated: today() }));
+    return this.processCard(todo.path, raw => setFields(raw, { label, updated: today() }));
   }
 
   // 四象限里的位置：importance 和 urgency 一次写入；urgency 传 '' 表示恢复按 DDL 计算。
@@ -368,11 +752,14 @@ class TodoData {
     const clamp = (v, name) => { const n = Math.round(Number(v)); if (!Number.isFinite(n) || n < 0 || n > 100) throw new Error(name + '应在 0 到 100 之间。'); return String(n); };
     if (importance !== undefined) values.importance = clamp(importance, '重要性');
     if (urgency !== undefined) values.urgency = urgency === '' || urgency === null ? '' : clamp(urgency, '紧急度');
-    return this.app.vault.process(this.file(todo.path), raw => setFields(raw, values));
+    return this.processCard(todo.path, raw => setFields(raw, values));
   }
 
   async delete(todo) {
-    return this.app.vault.trash(this.file(todo.path), false);
+    if (isBluxPath(todo?.path)) throw new Error('BluxOb 卡片请用「归档」移出未完成，或在 BluxOb 原库处理文件。');
+    const file = this.file(todo.path);
+    this.invalidate(todo.path);
+    return this.app.vault.trash(file, false);
   }
 
   // orderedPaths 必须是目标列的完整顺序；移动项可使用旧路径或新路径。
@@ -381,14 +768,17 @@ class TodoData {
     if (this._moving) throw new Error('另一张卡片还在移动，请稍后重试。');
     this._moving = true;
     try { return await this.moveCard(todo, category, orderedPaths); }
-    finally { this._moving = false; }
+    finally { this._moving = false; this.invalidate(); }
   }
 
   async moveCard(todo, category, orderedPaths) {
+    if (isBluxPath(todo?.path)) throw new Error('BluxOb 卡片在原库保持项目目录不变；可在导图中挂到文字节点或领域下，或在 BluxOb 内移动。');
     const vault = this.app.vault;
     const source = this.file(todo?.path);
     const oldPath = source.path;
-    const cat = cleanCategory(category), loc = locate(cat);
+    const cat = cleanCategory(category);
+    if (isBluxCategory(cat)) throw new Error('不能把本库卡片直接移进 BluxOb 目录；可挂到导图节点下，或在 BluxOb 新建。');
+    const loc = locate(cat);
     if (loc.root !== rootOf(oldPath)) throw new Error('SnC 的卡片只能在 SnC 的分类之间移动（两边文件夹规则不同）。');
     const folder = `${loc.root}/${cleanCategory(loc.rel)}`;
     if (!Array.isArray(vault.getAbstractFileByPath(folder)?.children)) throw new Error('目标分类不存在，请刷新后重试。');
@@ -439,6 +829,7 @@ class TodoData {
         if (vault.getAbstractFileByPath(newPath)) throw new Error('目标分类已有同名卡片，未移动。');
         if (this.file(oldPath) !== source) throw new Error('卡片位置已变化，请刷新后重试。');
         // 使用 Obsidian 的文件管理器，让反向链接随路径一起更新。
+        this._selfRenamedPaths?.set(newPath, Date.now() + 2500);
         await this.app.fileManager.renameFile(source, newPath);
       }
       return parseTodo(newPath, await vault.read(source));
@@ -481,20 +872,85 @@ class TodoData {
     }
   }
 
-  async create({ title, category, summary = '', due = '', detail = '' }) {
+  async create({ title, category, summary = '', due = '', window: win = '', stageOrder = '', detail = '' }) {
     const name = cleanName(title);
-    const cat = cleanCategory(category), loc = locate(cat), rel = cleanCategory(loc.rel);
+    const cat = cleanCategory(category);
     if (due && !validDue(due)) throw new Error('截止日期应为有效的 YYYY-MM-DD 日期。');
+    const cleanWin = validWindow(typeof win === 'string' ? win : '');
+    const rawOrder = stageOrder === '' || stageOrder === null || stageOrder === undefined ? '' : String(stageOrder).trim();
+    if (rawOrder && validOrder(rawOrder) === null) throw new Error('阶段顺序号应为非负整数。');
     if (typeof summary !== 'string' || /[\r\n\u2028\u2029\x00]/.test(summary)) throw new Error('简述必须是一行。');
     if (typeof detail !== 'string' || detail.includes('\0')) throw new Error('详细描述必须是文本，且不能包含 NUL 字符。');
+    if (isBluxCategory(cat)) return this.createBluxTask({ name, cat, summary, due, cleanWin, rawOrder, detail });
+    const loc = locate(cat), rel = cleanCategory(loc.rel);
     const folder = `${loc.root}/${rel}`;
     await this.ensureFolder(folder);
     return this.createUniqueNote(folder, name, base => {
       const fields = { type: 'todo', status: 'todo', category: loc.snc ? rel : cat, summary: summary.trim() };
       if (due) fields.due = due;
+      if (cleanWin) fields.window = cleanWin;
+      if (rawOrder) fields.stage_order = rawOrder;
       Object.assign(fields, { output: loc.snc ? `产出/${rel}/${base}` : `${OUTPUT_ROOT}/${cat}/${base}`, created: today(), updated: today() });
       return setFields(`# ${base}\n\n${detail}${detail && !detail.endsWith('\n') ? '\n' : ''}`, fields);
     });
+  }
+
+  async createBluxTask({ name, cat, summary, due, cleanWin, rawOrder, detail }) {
+    const group = cat.slice(BLUX_CAT_PREFIX.length);
+    if (!group || group.includes('/')) throw new Error('BluxOb 分类无效，请选择具体的 BluxOb 项目。');
+    const env = await this.getBluxEnv();
+    if (!env?.root) throw new Error('找不到 BluxOb 库目录，无法新建卡片。');
+    const { fs, path, root } = env;
+    const constants = require('node:fs').constants;
+    const openCreate = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW || 0);
+    const buildContent = (base, output) => {
+      const fields = { type: 'todo', status: 'todo', category: group, summary: summary.trim() };
+      if (due) fields.due = due;
+      if (cleanWin) fields.window = cleanWin;
+      if (rawOrder) fields.stage_order = rawOrder;
+      if (output) fields.output = output;
+      Object.assign(fields, { created: today(), updated: today() });
+      return setFields(`# ${base}\n\n${detail}${detail && !detail.endsWith('\n') ? '\n' : ''}`, fields);
+    };
+    if (group === '待办' || group === '代办') {
+      const dirInfo = await assertNoSymlinks(root, group, fs, path);
+      if (!dirInfo.stat) await fs.mkdir(dirInfo.full);
+      else if (!dirInfo.stat.isDirectory()) throw new Error('BluxOb 目录位置被文件占用：' + group);
+      for (let n = 1; ; n++) {
+        const base = n === 1 ? name : `${name} ${n}`;
+        const rel = `${group}/${base}.md`;
+        const { full } = await assertNoSymlinks(root, rel, fs, path);
+        let fh;
+        try { fh = await fs.open(full, openCreate, 0o644); }
+        catch (err) { if (err.code === 'EEXIST') continue; throw err; }
+        try { await fh.writeFile(buildContent(base, ''), 'utf8'); }
+        finally { await fh.close(); }
+        return { path: BLUX_PREFIX + rel, basename: base, extension: 'md' };
+      }
+    }
+    const projInfo = await assertNoSymlinks(root, `项目/${group}`, fs, path);
+    if (!projInfo.stat?.isDirectory()) throw new Error('BluxOb 中不存在该项目目录：' + group);
+    const taskRootRel = `项目/${group}/任务`;
+    const taskRootInfo = await assertNoSymlinks(root, taskRootRel, fs, path);
+    if (!taskRootInfo.stat) await fs.mkdir(taskRootInfo.full);
+    else if (!taskRootInfo.stat.isDirectory()) throw new Error('BluxOb 任务目录位置被文件占用：' + taskRootRel);
+    for (let n = 1; ; n++) {
+      const base = n === 1 ? name : `${name} ${n}`;
+      const relDir = `${taskRootRel}/${base}`;
+      const dirFull = path.join(taskRootInfo.full, base);
+      try { await fs.mkdir(dirFull); }
+      catch (err) { if (err.code === 'EEXIST') continue; throw err; }
+      const rel = `${relDir}/${base}.md`;
+      const full = path.join(dirFull, `${base}.md`);
+      let fh;
+      try {
+        fh = await fs.open(full, openCreate, 0o644);
+        await fh.writeFile(buildContent(base, `${relDir}/产出`), 'utf8');
+      } finally {
+        await fh?.close();
+      }
+      return { path: BLUX_PREFIX + rel, basename: base, extension: 'md' };
+    }
   }
 
   async createUniqueNote(folder, name, render) {
@@ -530,4 +986,179 @@ class TodoData {
   }
 }
 
-module.exports = { SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };
+
+function bluxVaultCandidates(registry, path) {
+  const matches = Object.values(registry?.vaults || {})
+    .map(v => v?.path)
+    .filter(p => typeof p === 'string' && path.isAbsolute(p) && path.basename(p) === 'BluxOb');
+  return [...new Set(matches)];
+}
+function bluxVaultFromRegistry(registry, path) {
+  const unique = bluxVaultCandidates(registry, path);
+  return unique.length === 1 ? unique[0] : null;
+}
+function bluxHref(relative) {
+  if (typeof relative !== 'string' || relative.split('/').some(x => !x || x === '.' || x === '..' || x.includes('\\')) || /[\x00-\x1f\u2028\u2029]/.test(relative) || !/\.md$/i.test(relative)) throw new Error('BluxOb 卡片路径无效');
+  return 'obsidian://open?vault=BluxOb&file=' + encodeURIComponent(relative);
+}
+async function assertNoSymlinks(root, rel, fs, path) {
+  const rootResolved = path.resolve(root);
+  const rootStat = await fs.lstat(rootResolved).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+  if (!rootStat?.isDirectory() || rootStat.isSymbolicLink()) throw new Error('BluxOb 库目录不可用。');
+  let cur = rootResolved;
+  const parts = rel.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    if (!cur.startsWith(rootResolved + path.sep)) throw new Error('BluxOb 卡片路径越界。');
+    const st = await fs.lstat(cur).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    if (!st) return { full: cur, stat: null };
+    if (st.isSymbolicLink()) throw new Error('拒绝读写软链接路径：' + rel);
+    if (i < parts.length - 1 && !st.isDirectory()) throw new Error('BluxOb 目录结构异常：' + rel);
+    if (i === parts.length - 1 && !st.isFile() && !st.isDirectory()) throw new Error('BluxOb 路径类型不支持：' + rel);
+  }
+  const finalStat = await fs.lstat(cur);
+  return { full: cur, stat: finalStat };
+}
+function parseBluxTodo(rel, raw, group, projectTask) {
+  const { fields, body } = splitFrontmatter(raw);
+  const base = rel.split('/').pop().replace(/\.md$/i, '');
+  const titleFromPath = base.replace(/ - Deck \d+$/, '');
+  const heading = body.match(/^#\s+(.+?)\s*$/m)?.[1]?.trim() || '';
+  if (!heading && fields.type !== 'todo' && fields.type !== 'task') return null;
+  if (!projectTask && fields.type !== 'todo' && fields.type !== 'task') return null;
+  const status = fields.status === 'delete' ? 'archived' : STATUSES.includes(fields.status) ? fields.status : 'todo';
+  const category = BLUX_CAT_PREFIX + group;
+  const detailBody = body.replace(/^#[ \t]+[^\r\n]*(?:\r?\n|$)/m, '');
+  const detail = detailBody.trim() ? detailBody : '';
+  const summaryFallback = detail.split(/\r?\n/).find(l => l.trim() && !/^#{1,6}\s/.test(l.trim())) || detail.split(/\r?\n/).find(l => l.trim()) || '';
+  const output = fields.output || (projectTask ? rel.split('/').slice(0, -1).join('/') + '/产出' : '');
+  return {
+    path: BLUX_PREFIX + rel,
+    external: 'bluxob',
+    bluxRel: rel,
+    href: bluxHref(rel),
+    name: base,
+    title: heading || titleFromPath,
+    status,
+    category,
+    domain: domainOf(category),
+    summary: fields.summary || summaryFallback,
+    due: validDue(fields.due),
+    window: validWindow(fields.window),
+    stageOrder: validOrder(fields.stage_order),
+    order: validOrder(fields.order),
+    bucket: BUCKET_IDS.includes(fields.bucket) ? fields.bucket : '',
+    importance: validImportance(fields.importance),
+    urgency: validImportance(fields.urgency),
+    label: /^[\w-]{1,40}$/.test(fields.label || '') ? fields.label : '',
+    code: fields.code || '',
+    priority: fields.priority === 'high' ? 'high' : '',
+    output,
+    created: fields.created || '',
+    updated: fields.updated || '',
+    detail
+  };
+}
+async function readBluxTasks(root, fs, path, cache = null) {
+  if (!root) return { available: false, tasks: [] };
+  const tasks = [], seen = new Set();
+  const constants = require('node:fs').constants;
+  const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
+  const dir = async p => {
+    const st = await fs.lstat(p).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    return Boolean(st?.isDirectory() && !st.isSymbolicLink());
+  };
+  const files = async p => await dir(p) ? await fs.readdir(p, { withFileTypes: true }) : [];
+  if (!await dir(root)) return { available: false, tasks: [] };
+  const add = async (rel, group, projectTask) => {
+    if (seen.has(rel)) return;
+    const file = path.join(root, ...rel.split('/'));
+    const st = await fs.lstat(file).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    if (!st?.isFile() || st.isSymbolicLink()) return;
+    const sig = Number.isFinite(st.mtimeMs) && Number.isFinite(st.size) ? `${st.mtimeMs}:${st.size}` : '';
+    const hit = cache && sig ? cache.get(rel) : null;
+    if (hit && hit.sig === sig) {
+      seen.add(rel);
+      tasks.push({ ...hit.task });
+      return;
+    }
+    const fh = await fs.open(file, readFlags);
+    let raw;
+    try {
+      const len = Math.min(st.size || 0, BLUX_MAX_BYTES);
+      const buf = Buffer.alloc(len);
+      let read = 0;
+      while (read < len) {
+        const { bytesRead } = await fh.read(buf, read, len - read, read);
+        if (!bytesRead) break;
+        read += bytesRead;
+      }
+      raw = buf.subarray(0, read).toString('utf8');
+    } finally {
+      await fh.close();
+    }
+    const parsed = parseBluxTodo(rel, raw, group, projectTask);
+    if (!parsed) {
+      cache?.delete(rel);
+      return;
+    }
+    if (cache && sig) cache.set(rel, { sig, task: parsed });
+    seen.add(rel);
+    tasks.push({ ...parsed });
+  };
+  const projectRoot = path.join(root, '项目');
+  for (const project of await files(projectRoot)) {
+    if (!project.isDirectory() || project.isSymbolicLink?.()) continue;
+    const rel = '项目/' + project.name + '/任务', taskRoot = path.join(root, ...rel.split('/'));
+    for (const card of await files(taskRoot)) {
+      if (!card.isDirectory() || card.isSymbolicLink?.() || card.name.startsWith('.')) continue;
+      await add(rel + '/' + card.name + '/' + card.name + '.md', project.name, true);
+    }
+  }
+  for (const inbox of ['代办', '待办']) {
+    for (const entry of await files(path.join(root, inbox))) {
+      if (entry.isSymbolicLink?.()) continue;
+      if (entry.isFile() && entry.name.endsWith('.md')) await add(inbox + '/' + entry.name, inbox, false);
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
+        for (const note of await files(path.join(root, inbox, entry.name))) {
+          if (note.isFile() && !note.isSymbolicLink?.() && note.name.endsWith('.md')) await add(inbox + '/' + entry.name + '/' + note.name, entry.name, false);
+        }
+      }
+    }
+  }
+  if (cache) for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
+  tasks.sort((a, b) => a.category.localeCompare(b.category, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN'));
+  return { available: true, tasks };
+}
+async function resolveBluxVaultRoot(fs, path, os) {
+  if (typeof process === 'undefined' || !['darwin', 'win32', 'linux'].includes(process.platform)) return null;
+  const dir = process.platform === 'darwin'
+    ? path.join(os.homedir(), 'Library', 'Application Support')
+    : process.platform === 'win32'
+      ? process.env.APPDATA
+      : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'));
+  if (!dir) return null;
+  const registry = JSON.parse(await fs.readFile(path.join(dir, 'obsidian', 'obsidian.json'), 'utf8'));
+  const candidates = bluxVaultCandidates(registry, path);
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length > 1) {
+    const live = [];
+    for (const candidate of candidates) {
+      const st = await fs.lstat(candidate).catch(() => null);
+      if (st?.isDirectory() && !st.isSymbolicLink()) live.push(candidate);
+    }
+    if (live.length === 1) return live[0];
+  }
+  return null;
+}
+async function listBluxObTasks() {
+  if (typeof process === 'undefined' || !['darwin', 'win32', 'linux'].includes(process.platform)) return { available: false, tasks: [] };
+  try {
+    const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
+    return await readBluxTasks(await resolveBluxVaultRoot(fs, path, os), fs, path);
+  } catch (err) {
+    return { available: false, tasks: [], error: err?.code || 'unavailable' };
+  }
+}
+
+module.exports = { BLUX_PREFIX, BLUX_CAT_PREFIX, isBluxPath, isBluxCategory, bluxRelative, bluxVaultFromRegistry, bluxHref, parseBluxTodo, readBluxTasks, listBluxObTasks, SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, buildTimelineEntries, parseWindowAnchor, validWindow, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };

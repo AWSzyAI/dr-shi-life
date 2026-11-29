@@ -7,7 +7,7 @@ class Node{
  async fire(type,options={}){this.events[type]?.({target:this,preventDefault(){},...options});await new Promise(r=>setImmediate(r));}
 }
 function setup(date='2026-09-24'){
- const module={exports:{}},shell=class{};vm.runInNewContext(fs.readFileSync(__dirname+'/ui.js','utf8')+';module.exports={LifeView};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal:shell,PluginSettingTab:shell,Notice:shell,setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{journalExcerpt:text=>text,excerpt:text=>text},console,setTimeout,clearTimeout});
+ const module={exports:{}},shell=class{};vm.runInNewContext(require('./build.cjs').readUiBundle()+';module.exports={LifeView};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal:shell,PluginSettingTab:shell,Notice:shell,setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{journalExcerpt:text=>text,excerpt:text=>text},console,setTimeout,clearTimeout});
  const calls={read:[],edit:[],day:[]},view=Object.create(module.exports.LifeView.prototype);view.readFile=async(...args)=>calls.read.push(args);view.openFile=async path=>calls.edit.push(path);view.openDay=async d=>calls.day.push(d);
  const card=view.journalCard(new Node(),{path:'notes/journal.md',name:'2026-09-24 日记',date,text:'journal body'},'phd');return {card,calls};
 }

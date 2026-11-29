@@ -1,1136 +1,1725 @@
 'use strict';
-const {Plugin, ItemView, Modal, Menu, Notice, MarkdownRenderer, Component, setIcon, PluginSettingTab, Setting} = require('obsidian');
-const {LifeData, plainTitle} = __lifeData;
-const {TodoData,DOMAINS,domainOf,STATUS_LABEL,BUCKETS,sortByPriority,urgencyOf,importanceOf} = __todoData;
-const {CollectionData,normalizeCollectionURL}=__collectionData;
-const {ImageData,isImagePath}=__imageData;
-const {ImageOrganizer}=__imageOrganizer;
-const {JournalData,journalText,journalExcerpt}=__journalData;
-const JOURNALS={journal:{title:'日记',icon:'book-open',sub:'从内容重遇那一天。记录心里的活动、独特的事与感想。'},phd:{title:'读博日记',icon:'graduation-cap',sub:'研究、学习与读博途中的困惑和成长。'},love:{title:'恋爱日记',icon:'heart',sub:'相处的片段、心意、感受，以及想一起记住的事。'}};
-function validDay(value){return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&window.moment(value,'YYYY-MM-DD',true).isValid();}
-function journalDateFromFile(file){if(!file)return null;const day=file.basename?.match(/^(\d{4}-\d{2}-\d{2})(?!\d)/)?.[1];return validDay(day)?day:null;}
+
 const VIEW = 'dr-shi-life-home';
 // 个人信息（名字、公司看板地址、旧日记文件名）放在插件目录的 private.json，不进仓库也不进 main.js。
-const PRIVATE_DEFAULTS = { displayName: '', bluxBoardUrl: '', legacyPhdPath: '' };
-const NAV = [
- ['home','首页','compass'],['todo','待办看板','layout-grid'],['timeline','时间轴','calendar-range'],['cloud','Blux 云看板','cloud'],['scratch','随手记','notebook-pen'],['collect','信息收集','bookmark'],['maxim','箴言','quote'],['now','Now','compass'],
- ['journal','日记','book-open'],['phd','读博日记','graduation-cap'],['love','恋爱日记','heart'],['blog','Blog','feather'],['reading','读书笔记','book-marked'],['experience','经验帖','lightbulb'],['handbook','手册','library'],
- ['projects','Projects','layers'],['courses','PhD 课程','graduation-cap'],['rotation','PhD 轮转','orbit'],['blux','Blux 工作','box'],['album','相册','images'],['system','系统与插件','settings-2']
+const PRIVATE_DEFAULTS = { displayName: '', bluxBoardUrl: '', legacyPhdPath: '', bluxVaultPath: '' };
+const NAV_SECTIONS = [
+  { label: '日常', items: [
+    ['home', '首页', 'home'],
+    ['matrix', '待办四象限', 'crosshair', true],
+    ['todo', '待办看板', 'layout-grid', true],
+    ['handbook', '手册', 'library', true],
+    ['ideas', '选题库', 'orbit', true],
+    ['kgraph', '知识图谱', 'network', true],
+    ['now', 'Now', 'compass', true],
+    ['scratch', '随手记', 'notebook-pen']
+  ]},
+  { label: '记录与表达', items: [
+    ['collect', '信息收集', 'bookmark'],
+    ['maxim', '箴言', 'quote'],
+    ['blog', 'Blog', 'feather'],
+    ['experience', '经验帖', 'lightbulb']
+  ]},
+  { label: '日记', items: [
+    ['journal', '日记', 'book-open'],
+    ['phd', '读博日记', 'graduation-cap'],
+    ['love', '恋爱日记', 'heart'],
+    ['reading', '读书日记', 'book-marked']
+  ]},
+  { label: '工作空间', items: [
+    ['album', '相册', 'images'],
+    ['system', '系统与插件', 'settings-2']
+  ]}
 ];
-const COLLECTIONS = {
- journal:{title:'日记',sub:'今天心里发生了什么，有什么感想，又经历了哪些独特的事。',icon:'book-open'},
- blog:{title:'Blog',sub:'把正在形成的想法，写给世界。',icon:'feather'},
- experience:{title:'经验帖',sub:'一次实践，留下可复用的经验。',icon:'lightbulb'},
- reading:{title:'读书笔记',sub:'读过的书，留下的摘录、理解与自己的问题。',icon:'book-marked'},
- handbook:{title:'手册',sub:'技术栈、软件环境与自己的设备：配置、使用和排错都放在这里。',icon:'library'},
- courses:{title:'PhD 课程',sub:'理解、提问，完成每一次交付。',icon:'graduation-cap'},
- blux:{title:'Blux 工作',createTitle:'工作文档',sub:'把研究与工程，带进真实的产品。',icon:'box'}
-};
-const PROJECTS = [
- {id:'courses',label:'PHD / LEARN',title:'PhD 课程',text:'课程笔记、作业与提交，集中在一个工作台。',icon:'graduation-cap',tone:'olive',path:'课程/课程主页.md',task:'Agent/3-协作/项目待办/课程.md'},
- {id:'rotation',label:'PHD / EXPLORE',title:'PhD 轮转',text:'论文、数据、实验与选题，逐步形成自己的问题。',icon:'orbit',tone:'plum',path:'1-Projects/PhD轮转.md',task:'Agent/3-协作/项目待办/博士轮转与选题.md'},
- {id:'blux',label:'BLUX / BUILD',title:'Blux 工作',text:'产品架构、多模态数据与工程现场。',icon:'box',tone:'clay',path:'1-Projects/Blux工作.md',task:'Agent/3-协作/项目待办/Blux.md'}
-];
-function el(parent,tag,cls,text){const e=parent.ownerDocument.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);parent.append(e);return e;}
-function icon(parent,name){const e=el(parent,'span','life-icon');setIcon(e,name);e.setAttribute('aria-hidden','true');return e;}
-function btn(parent,label,action,cls='life-btn',symbol){const b=el(parent,'button',cls);b.type='button';if(symbol)icon(b,symbol);el(b,'span','',label);b.addEventListener('click',()=>Promise.resolve().then(action).catch(report));return b;}
-function report(e){console.error('[Dr.Shi Life]',e);new Notice(e?.message||String(e));}
-function fmtTime(ms){return new Date(ms).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'});}
-const FEEDS={scratch:{title:'随手记',icon:'notebook-pen',sub:'灵感、零散感想、链接、临时草稿。想到什么，就先放在这里。'},maxim:{title:'箴言',icon:'quote',sub:'留下一句值得记住的话，也留下此刻的时间。'}};
-function fullTime(value){if(!value)return '时间未记录';return new Date(value).toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});}
-function localDay(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
+const NAV = NAV_SECTIONS.flatMap(s => s.items);
+const ALL_REFRESH_SCOPES = ['snap', 'todos', 'todoNotes', 'resources', 'ideas', 'kgraph'];
 
-class CreateNoteModal extends Modal {
- constructor(plugin,kind,onDone){super(plugin.app);this.plugin=plugin;this.kind=kind;this.onDone=onDone;}
- onOpen(){this.contentEl.classList.add('life-modal');el(this.contentEl,'h2','',`新建${COLLECTIONS[this.kind].createTitle||COLLECTIONS[this.kind].title}`);el(this.contentEl,'p','life-status','填入标题，按现有模板创建笔记。');const form=el(this.contentEl,'form','life-form');const label=el(form,'label','','标题');const input=el(label,'input','');input.required=true;input.maxLength=120;input.placeholder=this.kind==='blux'?'例如：产品方案、会议记录、开发记录':this.kind==='reading'?'《书名》 · 也可以填写阅读主题':'这次想写什么？';const error=el(form,'div','life-form-error');error.setAttribute('role','alert');const save=el(form,'button','life-btn is-primary','创建并打开');save.type='submit';form.addEventListener('submit',async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;error.textContent='';try{const f=await this.plugin.data.createNote(this.kind,input.value);this.close();try{await this.onDone(f);}catch(openError){report(openError);new Notice("笔记已创建，可以在对应目录中打开。");}}catch(err){error.textContent=err.message;save.disabled=false;}});setTimeout(()=>input.focus(),30);}
- onClose(){this.contentEl.empty();}
-}
-
-
-// iOS keyboards resize the visual viewport without resizing the layout viewport.
-function trackEntryViewport(modal){
- const win=modal.contentEl.ownerDocument.defaultView,viewport=win?.visualViewport;
- if(!win)return ()=>{};
- const update=()=>{
-  modal.modalEl.style.setProperty('--life-visible-height',Math.max(1,viewport?.height||win.innerHeight)+'px');
-  modal.modalEl.style.setProperty('--life-visible-top',Math.max(0,viewport?.offsetTop||0)+'px');
- };
- update();win.addEventListener('resize',update);viewport?.addEventListener('resize',update);viewport?.addEventListener('scroll',update);
- return ()=>{win.removeEventListener('resize',update);viewport?.removeEventListener('resize',update);viewport?.removeEventListener('scroll',update);};
-}
-
-class EntryEditModal extends Modal {
- constructor(view,entry){super(view.app);this.view=view;this.plugin=view.plugin;this.key='edit:'+entry.path;const draft=this.plugin.getDraft(this.key);this.entry=draft?.entry||entry;this.initial=draft?.body??entry.body;}
- onOpen(){
-  this.modalEl.classList.add('life-entry-dialog');this.contentEl.classList.add('life-modal','life-entry-modal');this.stopViewport=trackEntryViewport(this);
-  el(this.contentEl,'h2','','编辑这条记录');
-  const toolbar=el(this.contentEl,'div','life-entry-toolbar');
-  const dismiss=el(toolbar,'button','life-btn is-quiet','收起键盘');dismiss.type='button';
-  const save=el(toolbar,'button','life-btn is-primary','保存修改');save.type='button';
-  const err=el(this.contentEl,'div','life-form-error');err.setAttribute('role','alert');
-  const form=el(this.contentEl,'form','life-form'),label=el(form,'label','','内容'),text=el(label,'textarea','life-entry-editor');text.value=this.initial;text.required=true;text.rows=10;
-  el(form,'p','life-status','发布于 '+fullTime(this.entry.created)+' · 修改保留首次记录时间');
-  const status=el(form,'p','life-status','关闭弹窗会保留编辑草稿。');
-  dismiss.addEventListener('click',()=>{text.blur();dismiss.focus({preventScroll:true});});
-  save.addEventListener('click',()=>{text.blur();form.requestSubmit();});
-  let busy=false,deleteArmed=false,remove,cancelDelete;
-  const remember=()=>this.plugin.setDraft(this.key,{entry:this.entry,body:text.value});
-  const resetDelete=()=>{deleteArmed=false;if(remove)remove.querySelector('span').textContent='删除这条随手记';if(cancelDelete)cancelDelete.hidden=true;};
-  text.addEventListener('input',()=>{remember();resetDelete();status.textContent='编辑草稿自动暂存';});text.addEventListener('blur',()=>this.plugin.saveState().catch(report));
-  const actions=el(form,'div','life-compose-actions');
-  const open=btn(actions,'打开原文核对',()=>this.view.openFile(this.entry.path),'life-btn is-quiet is-small');
-  const close=btn(actions,'关闭，保留草稿',()=>{if(!busy)this.close();},'life-btn is-quiet is-small');
-  let discardArmed=false;const discard=btn(actions,'放弃编辑草稿',()=>{if(busy)return;if(!discardArmed){discardArmed=true;discard.querySelector('span').textContent='确认放弃此草稿';return;}this.plugin.setDraft(this.key,null);this.close();this.view.refresh().catch(report);},'life-btn is-quiet is-small');
-  const setBusy=value=>{busy=value;for(const control of [text,open,close,discard,save,dismiss,remove,cancelDelete])if(control)control.disabled=value;};
-  const finish=async message=>{this.plugin.setDraft(this.key,null);try{await this.plugin.saveState();}catch(error){report(error);}this.close();new Notice(message);if(this.view.contentEl.isConnected)await this.view.refresh();};
-  if(this.entry.path.startsWith('0-Inbox/随手记/')){
-   const deletion=el(form,'div','life-entry-delete');
-   remove=btn(deletion,'删除这条随手记',async()=>{
-    if(busy)return;
-    if(!deleteArmed){deleteArmed=true;remove.querySelector('span').textContent='确认删除';cancelDelete.hidden=false;status.textContent='这条随手记将移到本库回收站（.trash），编辑草稿也会清除。';return;}
-    remember();setBusy(true);err.textContent='';
-    try{await this.plugin.data.deleteScratch(this.entry);}catch(error){setBusy(false);resetDelete();err.textContent=error.message+' 编辑草稿仍保留。';return;}
-    await finish('随手记已移到本库回收站');
-   },'life-btn is-danger is-small','trash-2');
-   cancelDelete=btn(deletion,'取消删除',()=>{resetDelete();status.textContent='关闭弹窗会保留编辑草稿。';},'life-btn is-quiet is-small');cancelDelete.hidden=true;
+function normalizeVaultSegments(baseDir, relPath) {
+  const segs = baseDir ? baseDir.split('/').filter(Boolean) : [];
+  for (const seg of String(relPath || '').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!segs.length) return null;
+      segs.pop();
+    } else {
+      segs.push(seg);
+    }
   }
-  form.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;setBusy(true);err.textContent='';remember();try{await this.plugin.data.updateEntry(this.entry,text.value);}catch(error){err.textContent=error.message+' 编辑草稿仍保留。';setBusy(false);return;}await finish('修改已保存，首次记录时间不变');});
-  text.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();form.requestSubmit();}});
- }
- onClose(){this.stopViewport?.();this.plugin.saveState().catch(report);this.contentEl.empty();}
+  return segs.length ? segs.join('/') : null;
 }
 
-
-function collectionValues(entry){return {url:entry?.url||'',title:entry?.title||'',notes:entry?.notes||'',tags:(entry?.tags||[]).join(' ')};}
-function collectionForm(view,parent,entry,onDone){
- const plugin=view.plugin,key=entry?'collect-edit:'+entry.path:'compose:collect',saved=plugin.getDraft(key);
- const original=saved?.entry||entry,initial=saved?.values||collectionValues(entry);
- const form=el(parent,'form','life-collect-form');
- const top=el(form,'div','life-collect-paste');const urlLabel=el(top,'label','life-collect-url-label','网页链接');
- const url=el(urlLabel,'input','');url.type='text';url.inputMode='url';url.required=true;url.placeholder='粘贴文章或网页链接…';url.value=initial.url;url.setAttribute('aria-label','收集的网页链接');
- const save=el(top,'button','life-btn is-primary',entry?'保存修改':'收进来');save.type='submit';
- const detail=el(form,'details','life-collect-fields');detail.open=!!entry||!!(initial.title||initial.notes||initial.tags);
- el(detail,'summary','','补充标题、标签或摘录（可选）');const fields=el(detail,'div','life-collect-fields-body');
- const titleLabel=el(fields,'label','','标题');const title=el(titleLabel,'input','');title.value=initial.title;title.placeholder='给它一个好找的名字；留空则用网址';title.maxLength=240;
- const tagLabel=el(fields,'label','','标签');const tags=el(tagLabel,'input','');tags.value=initial.tags;tags.placeholder='如：科研 设计 稍后读 · 用空格或逗号分隔';
- const notesLabel=el(fields,'label','','摘录 / 为什么想留下它');const notes=el(notesLabel,'textarea','');notes.rows=4;notes.value=initial.notes;notes.placeholder='可以贴原文片段，或写一句自己的备注。保存的文字都能搜索。';
- const status=el(form,'p','life-status',saved?'已恢复上次草稿':'只贴链接也能保存 · Ctrl / ⌘ + Enter');
- const error=el(form,'div','life-form-error');error.setAttribute('role','alert');
- const duplicate=el(form,'div','life-collect-duplicate');
- const values=()=>({url:url.value,title:title.value,notes:notes.value,tags:tags.value});
- const remember=()=>{plugin.setDraft(key,{...(original?{entry:original}:{}),values:values()});};
- for(const field of [url,title,tags,notes]){field.addEventListener('input',()=>{remember();status.textContent='草稿自动暂存';});field.addEventListener('blur',()=>plugin.saveState().catch(report));}
- url.addEventListener('blur',()=>{duplicate.empty();try{const clean=normalizeCollectionURL(url.value),match=view.collectionRecords?.find(e=>!e.error&&e.url===clean&&e.path!==entry?.path);if(match){el(duplicate,'span','life-status','这个链接已经收集过，仍可再次保存。');btn(duplicate,'查看已有记录',()=>view.readFile(match.path,'collect'),'life-btn is-quiet is-small');}}catch{}});
- if(entry){const actions=el(form,'div','life-compose-actions');btn(actions,'打开本地笔记',()=>view.openFile(entry.path),'life-btn is-quiet is-small');}
- let discardArmed=false;const discard=btn(form,'清空'+(entry?'编辑':'未保存')+'草稿',()=>{if(!discardArmed){discardArmed=true;discard.querySelector('span').textContent='确认清空草稿';return;}const reset=collectionValues(entry);for(const [field,value] of [[url,reset.url],[title,reset.title],[tags,reset.tags],[notes,reset.notes]])field.value=value;plugin.setDraft(key,null);plugin.saveState().catch(report);status.textContent=entry?'已恢复原记录':'草稿已清空';discardArmed=false;discard.querySelector('span').textContent='清空'+(entry?'编辑':'未保存')+'草稿';},'life-btn is-quiet is-small');
- const controls=[url,title,tags,notes,save,discard];const busy=value=>controls.forEach(control=>control.disabled=value);busy(!!view.feedSaving[key]);
- form.addEventListener('submit',async event=>{event.preventDefault();if(view.feedSaving[key])return;remember();view.feedSaving[key]=true;busy(true);error.textContent='';const input=values();
- try{const value={...input,tags:input.tags.split(/[\s,，]+/).filter(Boolean)};const result=entry?await plugin.collections.update(original,value):await plugin.collections.create(value);
- plugin.setDraft(key,null);try{await plugin.saveState();}catch(err){report(err);}view.feedSaving[key]=false;new Notice(entry?'收集内容已更新，首次保存时间不变':'已收入信息收集');await onDone(result);
- }catch(err){view.feedSaving[key]=false;busy(false);error.textContent=err.message+' 草稿仍保留。';}});
- form.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();form.requestSubmit();}});
- return form;
-}
-class CollectionEditModal extends Modal {
- constructor(view,entry){super(view.app);this.view=view;this.entry=entry;}
- onOpen(){this.contentEl.classList.add('life-modal','life-collect-modal');el(this.contentEl,'h2','','编辑收集');el(this.contentEl,'p','life-status','保存于 '+fullTime(this.entry.created)+' · 关闭时保留编辑草稿');collectionForm(this.view,this.contentEl,this.entry,async()=>{this.close();await this.view.refresh();});}
- onClose(){this.view.plugin.saveState().catch(report);this.contentEl.empty();}
+function parseLocalHtmlLink(raw, sourcePath = '') {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\x00-\x1f]/.test(trimmed)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || /^(?:\/|\\|#|\?)/.test(trimmed)) return null;
+  const qIdx = trimmed.indexOf('?'), hIdx = trimmed.indexOf('#');
+  const cut = qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : Math.max(qIdx, hIdx);
+  const pathPart = cut >= 0 ? trimmed.slice(0, cut) : trimmed;
+  const suffix = cut >= 0 ? trimmed.slice(cut) : '';
+  let decoded = pathPart;
+  try { decoded = decodeURIComponent(pathPart); } catch {}
+  if (!decoded || /[\x00-\x1f]/.test(decoded) || /^[a-zA-Z]:/.test(decoded) || /^(?:\/|\\)/.test(decoded)) return null;
+  const normalized = decoded.replace(/\\/g, '/');
+  if (!/\.html?$/i.test(normalized)) return null;
+  const src = String(sourcePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const slash = src.lastIndexOf('/');
+  const sourceDir = slash >= 0 ? src.slice(0, slash) : '';
+  const explicitRel = /^\.\.?(?:\/|$)/.test(normalized);
+  const candidates = [];
+  const relCandidate = normalizeVaultSegments(sourceDir, normalized);
+  if (relCandidate) candidates.push(relCandidate);
+  if (!explicitRel && sourceDir) {
+    const rootCandidate = normalizeVaultSegments('', normalized);
+    if (rootCandidate && !candidates.includes(rootCandidate)) candidates.push(rootCandidate);
+  }
+  return candidates.length ? { candidates, suffix } : null;
 }
 
-class JournalCreateModal extends Modal {
- constructor(plugin,kind,date,onDone){super(plugin.app);this.plugin=plugin;this.kind=kind;this.date=date||localDay();this.onDone=onDone;}
- onOpen(){this.contentEl.classList.add('life-modal','life-journal-modal');el(this.contentEl,'h2','','写'+JOURNALS[this.kind].title);const form=el(this.contentEl,'form','life-form');const dl=el(form,'label','','记录日期');const date=el(dl,'input','');date.type='date';date.value=this.date;date.required=true;let title;if(this.kind!=='journal'){const tl=el(form,'label','','标题（可留空）');title=el(tl,'input','');title.placeholder='今天想留下一件什么事？';title.maxLength=120;el(form,'p','life-status','同一天可以按不同标题记多篇；同名记录会直接打开。');}const error=el(form,'div','life-form-error');error.setAttribute('role','alert');const save=el(form,'button','life-btn is-primary','创建并开始写');save.type='submit';form.addEventListener('submit',async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;try{const file=await this.plugin.journals.create(this.kind,date.value,title?.value||'');this.close();await this.onDone(file);}catch(err){error.textContent=err.message;save.disabled=false;}});setTimeout(()=>(title||date).focus(),30);}
- onClose(){this.contentEl.empty();}
+async function resolveExistingLocalHtml(app, raw, sourcePath = '') {
+  const parsed = parseLocalHtmlLink(raw, sourcePath);
+  if (!parsed) return null;
+  const adapter = app?.vault?.adapter;
+  if (typeof adapter?.exists !== 'function') return null;
+  for (const path of parsed.candidates) {
+    try {
+      if (await adapter.exists(path)) return { path, suffix: parsed.suffix };
+    } catch {}
+  }
+  return null;
 }
 
-const INBOX_DOMAIN={id:'inbox',name:'待安置',label:'INBOX',custom:true,inbox:true,color:'#8a8f86'};
-function todayISO(){return localDay();}
-// 存进 data.json 的长列表只留前 30 条（总数另存），免得每次保存都写上 MB 的 JSON。
-function capList(list){return Array.isArray(list)?list.slice(0,30):list;}
-// 同一位置的点围成一团：中心 1 个，往外每圈 6k 个，间距 14px。
-function clusterOffset(n){if(!n)return [0,0];let ring=1,left=n-1;while(left>=6*ring){left-=6*ring;ring++;}const a=2*Math.PI*left/(6*ring)+(ring%2?0:Math.PI/(6*ring));return [Math.round(Math.cos(a)*14*ring),Math.round(Math.sin(a)*14*ring)];}
-function daysUntil(due){if(!due)return null;const a=new Date(due+'T00:00:00'),b=new Date(todayISO()+'T00:00:00');return Math.round((a-b)/86400000);}
-function dueLabel(due){const d=daysUntil(due);if(d===null)return '';if(d<0)return `逾期 ${-d} 天`;if(d===0)return '今天';if(d===1)return '明天';return d<=14?`${d} 天后`:due.slice(5);}
-function dueTone(due){const d=daysUntil(due);if(d===null)return '';return d<0?'is-overdue':d<=3?'is-soon':'';}
-function isOpen(t){return t.status==='todo'||t.status==='doing'||t.status==='waiting';}
-function timeBar(t){
- const days=daysUntil(t.due);
- if(days===null)return {kind:'undated',percent:null,label:'未定',detail:'未填写截止日期，不伪造倒计时。'};
- return {kind:days<0?'overdue':days<=3?'soon':'dated',percent:Math.max(0,Math.min(100,Math.round(days/30*100))),label:days<0?`逾期 ${-days} 天`:days===0?'今天':`剩余 ${days} 天`,detail:`截止 ${t.due} · 未来 30 天视窗，非完成度。`};
+async function openLocalHtmlInBrowser(app, vaultPath, suffix = '') {
+  const adapter = app?.vault?.adapter;
+  let fullPath = '';
+  if (typeof adapter?.getFullPath === 'function') {
+    fullPath = adapter.getFullPath(vaultPath);
+  } else {
+    const base = typeof adapter?.getBasePath === 'function' ? adapter.getBasePath() : (adapter?.basePath || '');
+    if (base) {
+      try { fullPath = require('path').join(base, ...vaultPath.split('/')); }
+      catch { fullPath = base.replace(/[\\/]+$/, '') + '/' + vaultPath; }
+    }
+  }
+  if (fullPath) {
+    try {
+      const shell = require('electron')?.shell;
+      if (shell) {
+        const toFileUrl = () => {
+          try { return require('url').pathToFileURL(fullPath).href; } catch { return ''; }
+        };
+        if (suffix && typeof shell.openExternal === 'function') {
+          const fileUrl = toFileUrl();
+          if (fileUrl) { await shell.openExternal(fileUrl + suffix); return true; }
+        }
+        if (typeof shell.openPath === 'function') {
+          const errMsg = await shell.openPath(fullPath);
+          if (!errMsg) return true;
+        }
+        if (typeof shell.openExternal === 'function') {
+          const fileUrl = toFileUrl();
+          if (fileUrl) { await shell.openExternal(fileUrl + suffix); return true; }
+        }
+      }
+    } catch {}
+  }
+  if (typeof app?.openWithDefaultApp === 'function') {
+    app.openWithDefaultApp(vaultPath);
+    return true;
+  }
+  if (typeof Notice === 'function') new Notice('当前设备暂不支持直接打开本地 HTML，请改用桌面端或线上看板。');
+  return false;
 }
-function calendarEvents(raw){
- const events=[];
- for(const line of String(raw||'').split(/\r?\n/)){
-  if(/^\s*-\s*\[x\]/i.test(line)||!/\d{4}-\d{2}-\d{2}/.test(line))continue;
-  const dates=[...line.matchAll(/\d{4}-\d{2}-\d{2}/g)].map(m=>m[0]);
-  const label=line.replace(/^\s*-\s*/,'').replace(/\[\[|\]\]/g,'').replace(/\s+/g,' ').trim();
-  if(label)events.push({dates,label});
- }
- return events;
-}
-
-// 点开卡片：完整描述、状态切换、产出目录、打开原文。
-class TodoDetailModal extends Modal {
- constructor(view,todo){super(view.app);this.view=view;this.todo=todo;}
- async onOpen(){const t=this.todo,c=this.contentEl;this.modalEl.classList.add('jv-modal-shell');c.classList.add('dr-life','jv-modal');
-  const head=el(c,'header','jv-modal-head');el(head,'div','jv-kicker',`${t.category}${t.code?' · '+t.code:''}`);el(head,'h2','jv-modal-title',t.title);
-  const meta=el(c,'div','jv-modal-meta');el(meta,'span','jv-pill is-'+t.status,STATUS_LABEL[t.status]);if(t.due)el(meta,'span','jv-pill '+dueTone(t.due),`截止 ${t.due} · ${dueLabel(t.due)}`);
-  const cite=btn(meta,'复制引用',async()=>{const file=this.app.vault.getAbstractFileByPath(t.path),link=file&&this.app.metadataCache?.fileToLinktext?this.app.metadataCache.fileToLinktext(file,''):t.path.replace(/\.md$/i,''),text=link===t.title?`[[${link}]]`:`[[${link}|${t.title}]]`;await navigator.clipboard.writeText(text);new Notice('已复制引用：'+text);},'jv-btn is-quiet jv-cite','link');cite.title='复制这张卡片的双链，粘贴到任意笔记即可引用。';
-  const dueForm=el(c,'form','jv-due-editor'),dueFieldLabel=el(dueForm,'label','jv-field');el(dueFieldLabel,'span','','截止日期');const dueInput=el(dueFieldLabel,'input','');dueInput.type='date';dueInput.value=t.due||'';dueInput.setAttribute('aria-label','截止日期');const dueActions=el(dueForm,'div','jv-due-actions'),dueSave=el(dueActions,'button','jv-btn is-primary','保存日期');dueSave.type='submit';const dueError=el(dueForm,'div','jv-error');dueError.setAttribute('role','alert');let dueSaving=false;
-  const saveDue=async value=>{if(dueSaving)return;dueSaving=true;dueError.textContent='';dueSave.disabled=true;dueClear.disabled=true;try{await this.view.changeTodoDue(t,String(value||''));new Notice(value?`截止日期已改为 ${value}`:'已清除截止日期');this.close();}catch(error){dueError.textContent=error.message;}finally{dueSaving=false;dueSave.disabled=false;dueClear.disabled=false;}};
-  const dueClear=btn(dueActions,'清除日期',()=>saveDue(''),'jv-btn is-quiet');dueClear.title='移除这张卡的截止日期。';dueForm.addEventListener('submit',event=>{event.preventDefault();saveDue(dueInput.value);});
-  if(!t.due){const picker=el(c,'div','jv-bucket-picker');el(picker,'span','jv-kicker','没有截止日期，放在哪一组');const row=el(picker,'div','jv-seg');for(const bucket of BUCKETS){const b=btn(row,bucket.label,async()=>{if((t.bucket||'')===bucket.id)return;await this.view.changeTodoBucket(t,bucket.id);this.close();},(t.bucket||'')===bucket.id?'is-active':'');b.title=bucket.hint;b.setAttribute('aria-pressed',String((t.bucket||'')===bucket.id));}}
-  const labels=this.view.mapMeta?.().labels||[];if(labels.length){const row=el(c,'div','jv-label-picker');el(row,'span','jv-kicker','颜色标签');const chips=el(row,'div','jv-label-chips');const current=labels.some(l=>l.id===t.label)?t.label:'';for(const label of [{id:'',name:'无',color:''},...labels]){const on=current===label.id;const b=btn(chips,label.name,async()=>{if(on)return;await this.view.changeTodoLabel(t,label.id);this.close();},'jv-label-chip'+(on?' is-active':''));b.setAttribute('aria-pressed',String(on));if(label.color)b.style.setProperty('--dot-color',label.color);}}
-  this.quadEditor(c,t);
-  if(t.summary)el(c,'p','jv-modal-summary',t.summary);
-  const body=el(c,'div','jv-modal-body markdown-rendered');if(t.detail){const comp=new Component();comp.load();this.comp=comp;await MarkdownRenderer.render(this.app,t.detail,body,t.path,comp);}else el(body,'p','jv-muted','这张卡片还没有详细描述。');
-  const out=el(c,'div','jv-modal-output');el(out,'div','jv-kicker','产出目录');el(out,'code','',t.output);
-  const act=el(c,'div','jv-modal-actions');const set=s=>async()=>{try{await this.view.changeTodoStatus(t,s);this.close();}catch(e){report(e);}};
-  if(t.status!=='doing'&&isOpen(t))btn(act,'开始',set('doing'),'jv-btn','play');
-  if(isOpen(t))btn(act,'完成',set('done'),'jv-btn is-primary','check');else btn(act,'重新打开',set('todo'),'jv-btn','rotate-ccw');
-  if(t.status!=='archived')btn(act,'归档',set('archived'),'jv-btn is-quiet','archive');
-  btn(act,'打开产出目录',async()=>{try{const p=await this.view.plugin.todos.ensureOutput(t);const f=this.app.vault.getAbstractFileByPath(p);if(f)this.app.workspace.getLeavesOfType('file-explorer')[0]?.view?.revealInFolder?.(f);new Notice('产出目录：'+p);}catch(e){report(e);}},'jv-btn is-quiet','folder-open');
-  btn(act,'编辑卡片',()=>{this.close();this.view.openFile(t.path,true).catch(report);},'jv-btn is-quiet','pencil');
-  let deleteArmed=false;const remove=btn(act,'删除待办',async()=>{const labels=remove.querySelectorAll('span');if(!deleteArmed){deleteArmed=true;labels[labels.length-1].textContent='确认移到回收站';return;}try{await this.view.deleteTodo(t);this.close();}catch(error){deleteArmed=false;labels[labels.length-1].textContent='删除待办';report(error);}},'jv-btn is-quiet is-danger','trash-2');remove.title='先点一次，再确认移到本库回收站。';
-  const form=el(c,'form','jv-form jv-output-form');form.hidden=true;
-  const label=el(form,'label','jv-field');el(label,'span','','产出标题');const title=el(label,'input','');title.required=true;title.maxLength=80;title.value=t.title;
-  const error=el(form,'div','jv-error');error.setAttribute('role','alert');const save=el(form,'button','jv-btn is-primary','创建并打开');save.type='submit';
-  const create=btn(act,'新建产出',()=>{form.hidden=!form.hidden;create.setAttribute('aria-expanded',String(!form.hidden));if(!form.hidden)title.focus();},'jv-btn','file-plus');create.setAttribute('aria-expanded','false');
-  form.addEventListener('submit',async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;error.textContent='';let file;try{file=await this.view.plugin.todos.createOutput(t,{title:title.value});}catch(err){error.textContent=err.message;save.disabled=false;return;}this.close();new Notice('产出已保存到这张卡片的目录');try{await this.view.openFile(file.path,true);}catch(err){report(err);}});
- }
- // 四象限位置：小象限里拖点，或拉两根滑条；松手即保存，弹窗不关。
- quadEditor(c,t){
-  const box=el(c,'section','jv-quad-editor');el(box,'span','jv-kicker','四象限位置');const body=el(box,'div','jv-quad-body');
-  const mini=el(body,'div','jv-quad-mini');mini.title='拖动圆点：上下是重要性，左右是紧急度';const point=el(mini,'span','jv-quad-point');
-  const fields=el(body,'div','jv-quad-fields');let imp=importanceOf(t),urg=Math.round(urgencyOf(t,todayISO())*100);
-  const slider=(label,value)=>{const l=el(fields,'label','jv-quad-field');el(l,'span','',label);const range=el(l,'input','');range.type='range';range.min='0';range.max='100';range.step='1';range.value=String(value);const out=el(l,'output','',String(value));return {range,out};};
-  const I=slider('重要性',imp),U=slider('紧急度',urg),note=el(fields,'p','jv-quad-note');
-  const actions=el(fields,'div','jv-quad-actions'),reset=btn(actions,'紧急度恢复按截止日期',async()=>{if(await save({urgency:''})){urg=Math.round(urgencyOf(t,todayISO())*100);U.range.value=String(urg);paint();}},'jv-btn is-quiet','rotate-ccw');
-  btn(actions,'在四象限中查看',()=>{this.close();this.view.navigate('matrix');},'jv-btn is-quiet','crosshair');
-  const status=()=>{note.textContent=t.urgency!=null?'紧急度是手动摆的，不随 DDL 变化。':t.due?'紧急度按截止日期自动算。':'没有截止日期，紧急度默认在最左。';reset.hidden=t.urgency==null;};
-  const paint=()=>{point.style.left=urg+'%';point.style.bottom=imp+'%';I.out.textContent=String(imp);U.out.textContent=String(urg);};
-  const save=async change=>{try{await this.view.changeTodoMatrix(t,change);status();return true;}catch(error){report(error);return false;}};
-  I.range.addEventListener('input',()=>{imp=Number(I.range.value);paint();});I.range.addEventListener('change',()=>save({importance:imp}));
-  U.range.addEventListener('input',()=>{urg=Number(U.range.value);paint();});U.range.addEventListener('change',()=>save({urgency:urg}));
-  let drag=null;const place=event=>{const r=mini.getBoundingClientRect(),w=r.width||1,h=r.height||1;urg=Math.round(Math.max(0,Math.min(1,(event.clientX-r.left)/w))*100);imp=Math.round(Math.max(0,Math.min(1,1-(event.clientY-r.top)/h))*100);I.range.value=String(imp);U.range.value=String(urg);paint();};
-  mini.addEventListener('pointerdown',event=>{if(event.button)return;drag={imp,urg};mini.setPointerCapture?.(event.pointerId);place(event);});
-  mini.addEventListener('pointermove',event=>{if(drag)place(event);});
-  mini.addEventListener('pointerup',async()=>{if(!drag)return;const before=drag;drag=null;const change={};if(imp!==before.imp)change.importance=imp;if(urg!==before.urg)change.urgency=urg;if(Object.keys(change).length)await save(change);});
-  mini.addEventListener('pointercancel',()=>{if(!drag)return;({imp,urg}=drag);drag=null;I.range.value=String(imp);U.range.value=String(urg);paint();});
-  status();paint();
- }
- onClose(){this.comp?.unload();this.contentEl.empty();}
-}
-
-class TodoCreateModal extends Modal {
- constructor(view,preset={}){super(view.app);this.view=view;this.preset=preset;}
- onOpen(){const c=this.contentEl;this.modalEl.classList.add('jv-modal-shell');c.classList.add('dr-life','jv-modal');el(c,'div','jv-kicker','新的一件事');el(c,'h2','jv-modal-title','新建待办');
-  const form=el(c,'form','jv-form');const field=(label,tag='input')=>{const l=el(form,'label','jv-field');el(l,'span','',label);return el(l,tag,'');};
-  const title=field('标题（短，一眼看懂）');title.required=true;title.maxLength=80;title.value=this.preset.title||'';
-  const summary=field('简述（一句话，卡片上显示）');summary.maxLength=120;
-  const cat=field('分类','select');const cats=this.view.plugin.todos.categories(this.view.todos||[]);for(const k of cats){const o=el(cat,'option','',k);o.value=k;}if(this.preset.category)cat.value=this.preset.category;
-  const due=field('截止日期（可空）');due.type='date';
-  const detail=field('完整描述（点开卡片才显示）','textarea');detail.rows=5;
-  const err=el(form,'div','jv-error');err.setAttribute('role','alert');const submit=el(form,'button','jv-btn is-primary','创建卡片');submit.type='submit';
-  form.addEventListener('submit',async e=>{e.preventDefault();if(submit.disabled)return;submit.disabled=true;err.textContent='';try{const file=await this.view.plugin.todos.create({title:title.value,category:cat.value,summary:summary.value,due:due.value,detail:detail.value});new Notice('已建卡：'+cat.value);await this.preset.onCreated?.(file);this.close();await this.view.refresh();}catch(x){submit.disabled=false;err.textContent=x.message;}});
-  setTimeout(()=>title.focus(),30);}
- onClose(){this.contentEl.empty();}
-}
-
-class ImagePreviewModal extends Modal {
- constructor(view,file,items){super(view.app);this.view=view;this.items=items?.length?items:[file];this.index=Math.max(0,this.items.findIndex(item=>item.path===file.path));this.busy=false;this.noteDirty=false;}
- get file(){return this.items[this.index];}
- onOpen(){
-  this.modalEl.classList.add('life-image-preview-dialog');this.contentEl.classList.add('life-modal','life-image-preview-modal');
-  this.keyHandler=event=>{const tag=event.target?.tagName;if(tag==='INPUT'||tag==='TEXTAREA')return;if(event.metaKey&&event.key==='Backspace'){event.preventDefault();return this.deleteCurrent();}if(event.key==='ArrowLeft'){event.preventDefault();return this.navigate(-1);}if(event.key==='ArrowRight'){event.preventDefault();return this.navigate(1);}};
-  this.contentEl.ownerDocument?.addEventListener?.('keydown',this.keyHandler);this.render();
- }
- onClose(){this.contentEl.ownerDocument?.removeEventListener?.('keydown',this.keyHandler);if(this.noteDirty)this.saveCurrentNote().catch(report);this.contentEl.empty();}
- render(){
-  const file=this.file,c=this.contentEl;c.empty();const head=el(c,'header','life-image-preview-head');const title=el(head,'div','');el(title,'div','life-image-preview-kicker','图片核对');el(title,'h2','',file.name);el(title,'p','life-status',`${this.index+1} / ${this.items.length} · ${file.path}`);btn(head,'关闭',()=>this.close(),'life-btn is-quiet is-small','x');
-  const layout=el(c,'div','life-image-preview-layout'),stage=el(layout,'figure','life-image-preview-stage'),source=this.view.app.vault.getAbstractFileByPath(file.path);
-  if(source){const img=el(stage,'img','');img.src=this.view.app.vault.getResourcePath(source);img.alt=file.name;img.addEventListener('error',()=>{img.remove();el(stage,'p','life-status','图片暂时无法预览。');});}else el(stage,'p','life-status','文件暂不可用。');
-  const side=el(layout,'aside','life-image-preview-side');el(side,'p','life-image-preview-hint','左右键切换；⌘ Backspace 移到本库回收站。');
-  const nav=el(side,'div','life-image-preview-nav');const previous=btn(nav,'上一张',()=>this.navigate(-1),'life-btn is-quiet is-small','chevron-left');const next=btn(nav,'下一张',()=>this.navigate(1),'life-btn is-quiet is-small','chevron-right');previous.disabled=this.index===0;next.disabled=this.index===this.items.length-1;
-  const form=el(side,'form','life-image-preview-form');const noteLabel=el(form,'label','life-field');el(noteLabel,'span','','备注');const note=el(noteLabel,'textarea','');note.rows=6;note.placeholder='写下这张图片是什么、是否保留、来自哪里……';note.value=this.view.imageNote(file.path);this.noteInput=note;note.addEventListener('input',()=>{this.noteDirty=true;this.status.textContent='备注尚未保存';});
-  this.status=el(form,'p','life-status','备注保存在插件设置，不改动图片文件。');const formActions=el(form,'div','life-image-preview-actions');const save=el(formActions,'button','life-btn is-primary','保存备注');save.type='submit';form.addEventListener('submit',async event=>{event.preventDefault();if(this.busy)return;this.busy=true;save.disabled=true;try{await this.view.saveImageNote(file.path,note.value);this.noteDirty=false;this.status.textContent='备注已保存';}catch(error){this.status.textContent=error.message;report(error);}finally{this.busy=false;save.disabled=false;}});
-  const rename=el(side,'form','life-image-rename-form'),renameLabel=el(rename,'label','life-field');el(renameLabel,'span','','重命名');const name=el(renameLabel,'input','');name.value=file.name;name.maxLength=240;name.setAttribute('aria-label','图片文件名');const renameError=el(rename,'p','life-form-error');renameError.setAttribute('role','alert');const renameButton=el(rename,'button','life-btn is-quiet','重命名');renameButton.type='submit';rename.addEventListener('submit',async event=>{event.preventDefault();if(this.busy)return;this.busy=true;renameButton.disabled=true;renameError.textContent='';try{await this.view.renameImage(file,name.value);this.render();}catch(error){renameError.textContent=error.message;}finally{this.busy=false;renameButton.disabled=false;}});
-  const remove=btn(side,'移到本库回收站',()=>this.deleteCurrent(),'life-btn is-danger','trash-2');remove.title='不会永久删除，可在 .trash 中恢复';
- }
- async saveCurrentNote(){if(!this.noteDirty||!this.noteInput)return;await this.view.saveImageNote(this.file.path,this.noteInput.value);this.noteDirty=false;}
- async navigate(delta){if(this.busy)return;await this.saveCurrentNote();const index=this.index+delta;if(index<0||index>=this.items.length)return;this.index=index;this.render();}
- async deleteCurrent(){
-  if(this.busy)return;this.busy=true;try{await this.saveCurrentNote();const removed=this.file;await this.view.trashImage(removed);this.items=this.items.filter(item=>item.path!==removed.path);if(!this.items.length){this.close();this.view.scheduleRefresh?.();return;}this.index=Math.min(this.index,this.items.length-1);this.render();this.view.scheduleRefresh?.();}catch(error){report(error);}finally{this.busy=false;}
- }
-}
-
 
 class LifeView extends ItemView {
- constructor(leaf,plugin){super(leaf);this.plugin=plugin;this.route='home';this.query='';this.taskFilter='open';this.todoDomain='all';this.limit=40;this.previewPath=null;this.generation=0;this.busy=false;this.captureDraft="";this.feedSaving={};this.historyOpen={};this.feedGeneration=0;this.todoQuery="";this.journalShowEmpty=false;this.journalLimit=12;this.dayDate=localDay();this.imageFilter='album';this.imageLimit=40;}
- getViewType(){return VIEW;}
- getDisplayText(){return 'Dr.Shi · Life';}
- getIcon(){return 'compass';}
- async onOpen(){this.contentEl.classList.add('dr-life');this.contentEl.empty();this.contentEl.setAttribute('aria-label','Dr.Shi 人生管理系统');this.registerDomEvent(this.contentEl,'focusout',()=>{if(this.pendingRefresh)this.scheduleRefresh();});for(const type of ['pointerdown','wheel','dragstart','keydown'])this.registerDomEvent(this.contentEl,type,()=>{this.lastInteraction=Date.now();},{passive:true});const ignoreTodoEvent=f=>{if(f?.path===this.ignoredTodoModifyPath){this.ignoredTodoModifyPath=null;clearTimeout(this.todoModifyIgnoreTimer);return true;}return false;};const todoRoute=()=>['todo','timeline','matrix'].includes(this.route),inTodo=p=>typeof p==='string'&&(p.startsWith('待办/')||p.startsWith('SnC/待办/'));this.registerEvent(this.app.vault.on('modify',f=>{if(ignoreTodoEvent(f))return;if(todoRoute()){if(inTodo(f?.path))this.scheduleRefresh();return;}if(this.route==='album'||f.path.startsWith('待办/')||f.path===this.previewPath||f.path==='Now.md'||f.path.startsWith('0-Inbox/随手记/')||f.path.startsWith('0-Inbox/信息收集/')||f.path.startsWith('4-Resources/箴言/')||f.path.startsWith('日志/')||f.path.startsWith('2-Areas/学业/读博日记/')||f.path.startsWith('2-Areas/生活系统/恋爱日记/')||(!!this.plugin.private?.legacyPhdPath&&f.path===this.plugin.private.legacyPhdPath))this.scheduleRefresh();}));for(const event of ['create','delete','rename'])this.registerEvent(this.app.vault.on(event,(f,oldPath)=>{if(ignoreTodoEvent(f))return;if(todoRoute()&&!inTodo(f?.path)&&!inTodo(oldPath))return;this.scheduleRefresh();}));await this.refresh();}
- async onClose(){this.generation++;clearTimeout(this.refreshTimer);if(this.renderComponent)this.renderComponent.unload();this.contentEl.empty();this.contentEl.classList.remove("dr-life","is-jarvis");}
- // 手动刷新：图标至少转 0.6 秒，完成后显示「已刷新」1.2 秒；状态跨重绘保留。
- async manualRefresh(){
-  if(this.refreshState==='spinning')return;const paint=()=>{const b=this.contentEl.querySelector('.life-refresh-btn');if(!b)return;b.classList.toggle('is-spinning',this.refreshState==='spinning');b.classList.toggle('is-done',this.refreshState==='done');b.setAttribute('aria-busy',String(this.refreshState==='spinning'));const label=[...b.querySelectorAll('span')].pop();if(label)label.textContent=this.refreshState==='done'?'已刷新':'刷新';};
-  this.refreshState='spinning';paint();const started=Date.now();try{await this.refresh();}finally{const wait=Math.max(0,600-(Date.now()-started));await new Promise(r=>setTimeout(r,wait));this.refreshState='done';paint();clearTimeout(this.refreshDoneTimer);this.refreshDoneTimer=setTimeout(()=>{this.refreshState=null;paint();},1200);}
- }
- scheduleRefresh(){if(this.route==='album'&&this.plugin.imageOrganizing){this.updateImageOrganizationStatus();return;}if(this.todoMutating){this.pendingRefresh=true;return;}clearTimeout(this.refreshTimer);this.refreshTimer=setTimeout(()=>{if(this.draggedTodo||this.todoMoving){this.pendingRefresh=true;return;}const active=this.contentEl.ownerDocument.activeElement;if(this.contentEl.contains(active)&&['INPUT','TEXTAREA'].includes(active.tagName)){this.pendingRefresh=true;return;}this.pendingRefresh=false;this.refresh().catch(report);},350);}
- async refresh(){const g=++this.generation;if(!this.snapshot){this.contentEl.classList.add('is-jarvis');this.contentEl.empty();const loading=el(this.contentEl,'div','jv-loading');loading.setAttribute('role','status');el(loading,'p','jv-muted','正在读取待办…');for(let i=0;i<3;i++)el(loading,'div','jv-skeleton').setAttribute('aria-hidden','true');}try{const [snap,todos,notes]=await Promise.all([this.plugin.data.snapshot(),this.plugin.todos.list(),this.plugin.todos.loadNotes?.().catch(()=>null)]);if(g!==this.generation)return;this.snapshot=snap;this.todos=todos;this.todoNotes=notes===undefined?[]:notes;this.applyCustomDomains();this.render();}catch(e){if(g!==this.generation)return;this.contentEl.empty();el(this.contentEl,'p','life-error',e.message);btn(this.contentEl,'重新加载',()=>this.refresh());}}
- navigate(route){if(route==='cloud'){this.openBluxBoard().catch(report);return;}this.route=route;this.query='';this.limit=40;this.journalLimit=12;this.imageLimit=40;this.previewPath=null;this.render();}
- async openFile(path,editing=false){const file=this.app.vault.getAbstractFileByPath(path);if(!file||!('extension' in file))throw new Error(`没有找到笔记：${path}`);await this.app.workspace.getLeaf('tab').openFile(file,editing?{state:{mode:'source'}}:undefined);}
- async readFile(path,back=this.route){this.previewPath=path;this.previousRoute=back;this.route='reader';this.render();}
- async daily(){if(!this.plugin.runCommand('daily-notes'))throw new Error('请在核心插件中启用日记。');}
- async calendar(){const leaf=this.app.workspace.getLeavesOfType('calendar')[0];if(leaf){await this.app.workspace.revealLeaf(leaf);return;}if(!this.plugin.runCommand('calendar:show-calendar-view'))await this.openFile('Calendar.md');}
- async create(kind){new CreateNoteModal(this.plugin,kind,async f=>{await this.refresh();await this.openFile(f.path,kind==='blux');}).open();}
- render(){if(!this.snapshot)return;this.disconnectMapObservers();this.contentEl.classList.toggle('is-jarvis',['home','todo','timeline','matrix'].includes(this.route));this.feedGeneration++;if(this.renderComponent)this.renderComponent.unload();this.renderComponent=new Component();this.renderComponent.load();this.contentEl.empty();const shell=el(this.contentEl,'div','life-shell');this.sidebar(el(shell,'aside','life-sidebar'));const main=el(shell,'main','life-main');const top=el(main,'header','life-topbar');el(top,'div','life-breadcrumb',`Dr.Shi　/　${this.route==='reader'?'阅读':this.route==='day'?'当天记录':NAV.find(n=>n[0]===this.route)?.[1]||'首页'}`);const actions=el(top,'div','life-top-actions');btn(actions,'日历',()=>this.calendar(),'life-btn is-quiet is-small','calendar-days');const refreshBtn=btn(actions,this.refreshState==='done'?'已刷新':'刷新',()=>this.manualRefresh(),'life-btn is-quiet is-small life-refresh-btn'+(this.refreshState==='spinning'?' is-spinning':this.refreshState==='done'?' is-done':''),'refresh-cw');refreshBtn.setAttribute('aria-busy',String(this.refreshState==='spinning'));const body=el(main,'div','life-body');this.body=body;
- if(this.route==='home')this.home(body);else if(this.route==='todo')this.todo(body);else if(this.route==='timeline')this.timeline(body);else if(this.route==='matrix')this.matrix(body);else if(this.route==='collect')this.collectionFeed(body);else if(FEEDS[this.route])this.feed(body,this.route);else if(JOURNALS[this.route])this.journalFeed(body,this.route);else if(this.route==='day')this.dayOverview(body);else if(this.route==='now')this.now(body);else if(this.route==='projects')this.projects(body);else if(this.route==='rotation')this.rotation(body);else if(this.route==='album')this.album(body);else if(this.route==='system')this.system(body);else if(this.route==='reader')this.reader(body);else this.collection(body,this.route);
- const status=el(main,'div','life-status life-footer','本地笔记 · 实时连接');status.setAttribute('role','status');status.setAttribute('aria-live','polite');this.statusEl=status;
- }
- sidebar(side){const brand=el(side,'div','life-brand');icon(el(brand,'div','life-logo'),'compass');const word=el(brand,'div','');el(word,'div','life-brand-name','Dr.Shi');el(word,'div','life-brand-sub','LIFE, IN PROGRESS');const nav=el(side,'nav','life-nav');nav.setAttribute('aria-label','主导航');for(const [key,label,symbol] of NAV){if(key==='home')el(nav,'div','life-nav-label','日常');if(key==='journal')el(nav,'div','life-nav-label','记录与表达');if(key==='projects')el(nav,'div','life-nav-label','推进中的事');if(key==='album')el(nav,'div','life-nav-label','工作空间');const item=btn(nav,label,()=>this.navigate(key),'life-nav-item'+(this.route===key?' is-active':''),symbol);if(this.route===key)item.setAttribute('aria-current','page');if(key==='todo')el(item,'span','life-nav-count',(this.todos||[]).filter(t=>['todo','doing','waiting'].includes(t.status)).length);}
- const foot=el(side,'div','life-sidebar-footer');btn(foot,'Agent 协作',()=>this.openFile('Agent/Agent入口.md'),'life-nav-item','sparkles');el(foot,'p','','在生活中发现问题，\n在行动中找到答案。');}
- heading(body,title,sub){const h=el(body,'div','life-page-heading');el(h,'h1','',title);if(sub)el(h,'p','',sub);return h;}
- section(body,title,action,label='查看全部'){const h=el(body,'div','life-section-heading');el(h,'h2','',title);if(action)btn(h,label,action,'life-link-btn','arrow-up-right');return h;}
- panel(parent,title,action,label='查看全部'){const p=el(parent,'section','life-panel');const h=el(p,'div','life-panel-header');el(h,'h2','',title);if(action)btn(h,label,action,'life-link-btn','arrow-up-right');return el(p,'div','life-panel-body');}
- // ===== 首页 =====
- home(body){const todos=this.todos||[],open=todos.filter(isOpen),d=new Date();
-  const hud=el(body,'section','jv-hud');const ring=el(hud,'div','jv-reactor');const core=el(ring,'div','jv-core');el(core,'div','jv-core-num',String(open.length));el(core,'div','jv-core-label','未完成待办');
-  const intro=el(hud,'div','jv-intro');el(intro,'div','jv-kicker','LIFE, IN PROGRESS');const hour=d.getHours();el(intro,'h1','jv-greet',(hour<6?'夜深了':hour<12?'早上好':hour<18?'下午好':'晚上好')+(this.plugin.private?.displayName?'，'+this.plugin.private.displayName+'。':'。'));
-  const overdue=open.filter(t=>daysUntil(t.due)!==null&&daysUntil(t.due)<0),soon=open.filter(t=>{const x=daysUntil(t.due);return x!==null&&x>=0&&x<=7;}),doing=open.filter(t=>t.status==='doing'),waiting=open.filter(t=>t.status==='waiting');
-  el(intro,'p','jv-brief',`${overdue.length?`有 ${overdue.length} 项已逾期，`:'没有逾期项，'}未来 7 天到期 ${soon.length} 项，进行中 ${doing.length} 项，待裁决 ${waiting.length} 项。`);
-  const act=el(intro,'div','jv-actions');btn(act,'新建待办',()=>new TodoCreateModal(this).open(),'jv-btn is-primary','plus');btn(act,'待办看板',()=>this.navigate('todo'),'jv-btn','layout-grid');btn(act,'时间轴',()=>this.navigate('timeline'),'jv-btn','calendar-range');btn(act,'随手记',()=>this.navigate('scratch'),'jv-btn is-quiet','notebook-pen');btn(act,'写日记',()=>this.daily(),'jv-btn is-quiet','pen-line');btn(act,'Now',()=>this.navigate('now'),'jv-btn is-quiet','compass');
-  const clock=el(hud,'div','jv-clock');el(clock,'div','jv-clock-time',d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));el(clock,'div','jv-clock-date',d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'}));
-  const sys=el(body,'section','jv-systems');for(const dm of this.allDomains()){const all=todos.filter(t=>t.domain===dm.id),op=all.filter(isOpen),done=all.filter(t=>t.status==='done').length;const card=btn(sys,'',()=>{this.todoDomain=dm.id;this.taskFilter='open';this.navigate('todo');},'jv-sys');el(card,'div','jv-kicker',dm.label);el(card,'div','jv-sys-name',dm.name);el(card,'div','jv-sys-num',String(op.length));const bar=el(card,'div','jv-bar');const fill=el(bar,'span','');fill.style.width=(all.length?Math.round(done/all.length*100):0)+'%';el(card,'div','jv-sys-note',`完成 ${done}/${all.length}`+(op.some(t=>daysUntil(t.due)!==null&&daysUntil(t.due)<0)?' · 有逾期':''));}
-  const grid=el(body,'div','jv-grid');const q=this.jvPanel(grid,'当前关注','先处理这些',()=>{this.todoDomain='all';this.taskFilter='open';this.todoQuery='';this.navigate('todo');});const queue=[...new Set([...overdue,...doing,...soon,...open.filter(t=>t.priority==='high'),...waiting])].slice(0,8);this.todoCards(q,queue,'当前没有紧急项。');
-  const side=el(grid,'div','jv-col');const tl=this.jvPanel(side,'时间轴','接下来 30 天',()=>this.navigate('timeline'));const upcoming=open.filter(t=>{const x=daysUntil(t.due);return x!==null&&x>=0&&x<=30;}).sort((a,b)=>a.due.localeCompare(b.due));if(!upcoming.length)el(tl,'p','jv-muted','30 天内没有带截止日的待办。');for(const t of upcoming.slice(0,10)){const row=btn(tl,'',()=>new TodoDetailModal(this,t).open(),'jv-tl-row '+dueTone(t.due));el(row,'span','jv-tl-date',t.due.slice(5));el(row,'span','jv-tl-title',t.title);el(row,'span','jv-tl-left',dueLabel(t.due));}
-  const note=this.jvPanel(side,'记录','随手记');this.feedComposer(note,'scratch',true);
-  const links=el(body,'div','jv-links');for(const kind of ['journal','phd','blog','reading','experience','handbook']){const cfg=COLLECTIONS[kind]||JOURNALS[kind];const card=btn(links,'',()=>this.navigate(kind),'jv-link');icon(card,cfg.icon);el(card,'span','',cfg.title);const n=this.snapshot.collections[kind]?.length;if(n!==undefined)el(card,'em','',String(n));}}
- jvPanel(parent,kicker,title,action){const p=el(parent,'section','jv-panel');const h=el(p,'header','jv-panel-head');el(h,'span','jv-kicker',kicker);el(h,'h2','',title);if(action)btn(h,'全部',action,'jv-link-btn','arrow-up-right');return el(p,'div','jv-panel-body');}
- // 卡片：标题 + 有限简述；点开看全文
- todoCards(parent,todos,empty='这里没有卡片。'){if(!todos.length){el(parent,'p','jv-muted',empty);return;}const wrap=el(parent,'div','jv-cards');for(const t of todos)this.todoCard(wrap,t);}
- todoCard(parent,t,compact=false){const card=el(parent,'article','jv-card '+(compact?'is-mindmap ':'')+'is-'+t.status+' '+dueTone(t.due));card.tabIndex=-1;card.setAttribute('aria-label',t.title);card.dataset.todoPath=t.path;const open=()=>new TodoDetailModal(this,t).open();card.addEventListener('click',e=>{if(!this.draggedTodo&&!e.target.closest('button'))open();});card.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===card)open();});
-  if(compact){card.dataset.kind='task';const row=el(card,'div','jv-card-row'),heading=el(row,'h3','jv-card-title');btn(heading,t.title,open,'jv-card-open');if(t.due)el(row,'span','jv-card-due',dueLabel(t.due));btn(row,'',open,'jv-card-detail','panel-right-open').setAttribute('aria-label','打开详情：'+t.title);if(isOpen(t)){const done=btn(row,'',async()=>{done.disabled=true;try{await this.changeTodoStatus(t,'done');}catch(e){done.disabled=false;report(e);}},'jv-check','check');done.setAttribute('aria-label','完成：'+t.title);done.title='标为完成';}this.mapNoteChildren(card,row,'task',t.path,'jv-node-children');return card;}
-  const top=el(card,'div','jv-card-top');el(top,'span','jv-card-cat',t.category.split('/').pop());if(t.due)el(top,'span','jv-card-due',dueLabel(t.due));
-  const heading=el(card,'h3','jv-card-title');btn(heading,t.title,open,'jv-card-open');if(t.summary){const summary=plainTitle(String(t.summary)).replace(/\s+/g,' ').trim();el(card,'p','jv-card-sum',summary.length>120?summary.slice(0,119)+'…':summary);}
-  const timing=timeBar(t),time=el(card,'div','jv-card-time '+timing.kind);const timeHead=el(time,'div','jv-card-time-head');el(timeHead,'span','jv-card-time-label',timing.label);el(timeHead,'span','jv-card-time-detail',timing.detail);const track=el(time,'div','jv-time-track');track.setAttribute('role','progressbar');track.setAttribute('aria-label',t.title+'：'+timing.label);if(timing.percent===null){track.classList.add('is-undated');track.setAttribute('aria-valuetext','未定');}else{track.setAttribute('aria-valuemin','0');track.setAttribute('aria-valuemax','100');track.setAttribute('aria-valuenow',String(timing.percent));const fill=el(track,'span','');fill.style.width=timing.percent+'%';}
-  const foot=el(card,'div','jv-card-foot');el(foot,'span','jv-pill is-'+t.status,STATUS_LABEL[t.status]);if(t.code)el(foot,'span','jv-card-code',t.code);
-  if(isOpen(t)){const done=btn(foot,'',async()=>{done.disabled=true;try{await this.changeTodoStatus(t,'done');}catch(e){done.disabled=false;report(e);}},'jv-check','check');done.setAttribute('aria-label','完成：'+t.title);done.title='标为完成';}return card;}
- // ===== 待办看板与时间轴 =====
- async openBluxBoard(){
-  if(!this.app.internalPlugins?.getEnabledPluginById?.('webviewer'))throw new Error('请先在 Obsidian「设置 → 核心插件」启用「网页浏览器」，再打开 Blux 云看板。');
-  const url=this.plugin.private?.bluxBoardUrl;if(!url)throw new Error('还没设置 Blux 云看板地址：在插件目录的 private.json 里填 bluxBoardUrl。');
-  const existing=this.app.workspace.getLeavesOfType('webviewer').find(leaf=>leaf.view?.getState?.().url===url);
-  const leaf=existing||this.app.workspace.getLeaf('tab');
-  if(!existing)await leaf.setViewState({type:'webviewer',active:true,state:{url,title:'Blux 云看板',navigate:true}});
-  await this.app.workspace.revealLeaf(leaf);
- }
- filteredTodos(){const q=this.todoQuery.trim().toLowerCase();return (this.todos||[]).filter(t=>(this.todoDomain==='all'||t.domain===this.todoDomain)&&(this.taskFilter==='open'?isOpen(t):t.status===this.taskFilter)&&(!q||[t.title,t.summary,t.detail,t.category,t.code].join(' ').toLowerCase().includes(q)));}
- captureTodoPosition(todo){
-  const cols=this.contentEl.querySelector('.jv-columns'),main=this.contentEl.querySelector('.life-main');const cards=cols?[...cols.querySelectorAll('.jv-card')]:[];const index=cards.findIndex(card=>card.dataset.todoPath===todo.path);const next=cards[index+1]||cards[index-1];
-  if(!cols&&!main)return null;
-  const cardScrolls=cols?[...cols.querySelectorAll('.jv-column')].map(column=>({category:column.dataset.category,top:column.querySelector('.jv-cards')?.scrollTop||0})):[];
-  return {boardLeft:cols?.scrollLeft||0,boardTop:cols?.scrollTop||0,mainTop:main?.scrollTop||0,cardScrolls,focusPath:next?.dataset.todoPath||null};
- }
- restoreTodoPosition(position){
-  if(!position)return;const cols=this.contentEl.querySelector('.jv-columns'),main=this.contentEl.querySelector('.life-main');if(main)main.scrollTop=position.mainTop;if(!cols)return;cols.scrollLeft=position.boardLeft;cols.scrollTop=position.boardTop;
-  for(const saved of position.cardScrolls||[]){const column=[...cols.querySelectorAll('.jv-column')].find(node=>node.dataset.category===saved.category);const cards=column?.querySelector('.jv-cards');if(cards)cards.scrollTop=saved.top;}
-  const target=[...cols.querySelectorAll('.jv-card')].find(card=>card.dataset.todoPath===position.focusPath);(target?.querySelector('.jv-card-open')||cols).focus?.({preventScroll:true});
- }
- async changeTodoStatus(todo,status){
-  const position=this.captureTodoPosition(todo);this.todoMutating=true;this.ignoredTodoModifyPath=todo.path;clearTimeout(this.todoModifyIgnoreTimer);this.pendingRefresh=false;clearTimeout(this.refreshTimer);
-  try{await this.plugin.todos.setStatus(todo,status);todo.status=status;new Notice(`已标为「${STATUS_LABEL[status]}」`);this.removeTodoFromView(todo);this.restoreTodoPosition(position);}
-  finally{this.todoMutating=false;this.pendingRefresh=false;this.todoModifyIgnoreTimer=setTimeout(()=>{if(this.ignoredTodoModifyPath===todo.path)this.ignoredTodoModifyPath=null;},1500);this.todoModifyIgnoreTimer?.unref?.();}
- }
- async changeTodoDue(todo,due){
-  const position=this.captureTodoPosition(todo);this.todoMutating=true;this.ignoredTodoModifyPath=todo.path;clearTimeout(this.todoModifyIgnoreTimer);this.pendingRefresh=false;clearTimeout(this.refreshTimer);
-  try{await this.plugin.todos.setDue(todo,due);todo.due=String(due||'');await this.refresh();this.restoreTodoPosition(position);}
-  finally{this.todoMutating=false;this.pendingRefresh=false;this.todoModifyIgnoreTimer=setTimeout(()=>{if(this.ignoredTodoModifyPath===todo.path)this.ignoredTodoModifyPath=null;},1500);this.todoModifyIgnoreTimer?.unref?.();}
- }
- async changeTodoField(todo,write,apply){
-  const position=this.captureTodoPosition(todo);this.todoMutating=true;this.ignoredTodoModifyPath=todo.path;clearTimeout(this.todoModifyIgnoreTimer);this.pendingRefresh=false;clearTimeout(this.refreshTimer);
-  // 只改了这张卡的 frontmatter，内存里已同步，直接重画，不再重新扫整个库。
-  try{await write();apply();this.render();this.restoreTodoPosition(position);}
-  finally{this.todoMutating=false;this.pendingRefresh=false;this.todoModifyIgnoreTimer=setTimeout(()=>{if(this.ignoredTodoModifyPath===todo.path)this.ignoredTodoModifyPath=null;},1500);this.todoModifyIgnoreTimer?.unref?.();}
- }
- async changeTodoBucket(todo,bucket){await this.changeTodoField(todo,()=>this.plugin.todos.setBucket(todo,bucket),()=>{todo.bucket=bucket;});new Notice(`已放进「${BUCKETS.find(b=>b.id===bucket)?.label||'待分类'}」`);}
- async changeTodoMatrix(todo,{importance,urgency}){const clean=v=>v===undefined||v===''?v:Math.max(0,Math.min(100,Math.round(v)));const values={importance:clean(importance),urgency:clean(urgency)};await this.changeTodoField(todo,()=>this.plugin.todos.setMatrix(todo,values),()=>{if(values.importance!==undefined)todo.importance=values.importance;if(values.urgency!==undefined)todo.urgency=values.urgency===''?null:values.urgency;});}
- async changeTodoLabel(todo,label){await this.changeTodoField(todo,()=>this.plugin.todos.setLabel(todo,label),()=>{todo.label=label;});}
- async changeTodoImportance(todo,importance){const value=Math.max(0,Math.min(100,Math.round(importance)));await this.changeTodoField(todo,()=>this.plugin.todos.setImportance(todo,value),()=>{todo.importance=value;});}
- async deleteTodo(todo){
-  const position=this.captureTodoPosition(todo);this.todoMutating=true;this.ignoredTodoModifyPath=todo.path;clearTimeout(this.todoModifyIgnoreTimer);this.pendingRefresh=false;clearTimeout(this.refreshTimer);
-  try{await this.plugin.todos.delete(todo);const index=(this.todos||[]).indexOf(todo);if(index>=0)this.todos.splice(index,1);new Notice('待办已移到本库回收站');this.removeTodoFromView(todo);this.restoreTodoPosition(position);}
-  finally{this.todoMutating=false;this.pendingRefresh=false;this.todoModifyIgnoreTimer=setTimeout(()=>{if(this.ignoredTodoModifyPath===todo.path)this.ignoredTodoModifyPath=null;},1500);this.todoModifyIgnoreTimer?.unref?.();}
- }
- removeTodoFromView(todo){
-  if(this.route==='todo'){
-   const canvas=this.contentEl.querySelector('.jv-task-tree.is-canvas');if(canvas){if(this.todoSel?.key===todo.path)this.todoSel=null;this.render();return;}
-   const card=[...this.contentEl.querySelectorAll('.jv-card')].find(node=>node.dataset.todoPath===todo.path);if(!card)return;
-   const column=card.closest('.jv-column'),domain=card.closest('.jv-mind-domain');card.remove();
-   if(column){const remaining=column.querySelectorAll('.jv-card').length;if(!remaining)column.remove();else{const badge=column.querySelector('.jv-col-count');if(badge)badge.textContent=String(remaining);const fold=column.querySelector('.jv-col-toggle');if(fold)fold.dataset.count=String(remaining);}}
-   if(domain){const remaining=domain.querySelectorAll('.jv-card').length;if(!remaining)domain.remove();else{const badge=domain.querySelector('.jv-mind-domain-count');if(badge)badge.textContent=String(remaining);const fold=domain.querySelector('.jv-map-fold');if(fold)fold.dataset.count=String(remaining);}}
-   const rootCount=this.contentEl.querySelector('.jv-tree-count');if(rootCount)rootCount.textContent=`${this.filteredTodos().length} 项`;
-   const board=this.contentEl.querySelector('.jv-board'),status=board?.querySelector('.jv-muted'),count=this.filteredTodos().length;if(status)status.textContent=count?`${count} 张卡片`:'没有符合条件的待办。';return;
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.navigation = true;
+    this._hasInitialState = false;
+    this.route = 'home';
+    this.query = '';
+    this.taskFilter = 'open';
+    this.todoDomain = 'all';
+    this.limit = 40;
+    this.previewPath = null;
+    this.generation = 0;
+    this.busy = false;
+    this.captureDraft = '';
+    this.feedSaving = {};
+    this.historyOpen = {};
+    this.feedGeneration = 0;
+    this.todoQuery = '';
+    this.journalShowEmpty = false;
+    this.journalLimit = 12;
+    this.dayDate = localDay();
+    this.imageFilter = 'album';
+    this.imageLimit = 40;
+    this.handbookView = 'map';
+    this.resourceFilter = 'all';
+    this.resourceQuery = '';
+    this.ideasView = 'map';
+    this.ideaFilter = 'live';
+    this.ideaPriority = 'all';
+    this.ideaQuery = '';
+    this.todoCollapsed = new Set(Array.isArray(plugin?.settings?.todoCollapsed) ? plugin.settings.todoCollapsed.filter(v => typeof v === 'string' && v) : []);
+    this.resourceCollapsed = new Set(Array.isArray(plugin?.settings?.resourceCollapsed) ? plugin.settings.resourceCollapsed.filter(v => typeof v === 'string' && v) : []);
+    this.ideaCollapsed = new Set(Array.isArray(plugin?.settings?.ideaCollapsed) ? plugin.settings.ideaCollapsed.filter(v => typeof v === 'string' && v) : []);
+    this.resourceSel = null;
+    this.ideaSel = null;
+    this.sidebarCollapsed = Boolean(plugin?.settings?.sidebarCollapsed);
+    this._inflightScopes = new Set();
+    this._scheduledScopes = new Set();
+    this._scheduledAll = false;
   }
-  if(this.route==='timeline'){
-   const item=[...this.contentEl.querySelectorAll('.life-timeline-event')].find(node=>node.dataset.todoPath===todo.path);if(!item)return;
-   const events=item.parentElement;item.closest?.('.life-bucket-item')?.remove();item.remove();if(events&&!events.querySelector('.life-timeline-event')&&events.parentElement?.classList.contains('life-timeline-day'))events.parentElement.remove();
-   for(const month of this.contentEl.querySelectorAll('.life-timeline-month'))if(!month.querySelector('.life-timeline-event'))month.remove();
-   for(const group of this.contentEl.querySelectorAll('.life-bucket')){const count=group.querySelector('.life-bucket-count');if(count)count.textContent=String(group.querySelectorAll('.life-timeline-event').length);}
-   const target=this.contentEl.querySelector('.life-timeline'),status=target?.querySelector('.life-status'),list=this.filteredTodos(),dated=list.filter(entry=>entry.due).length;if(status)status.textContent=`${dated} 项有截止日期 · ${list.length-dated} 项未设日期`;
+
+  ensureCollapsedState() {
+    if (!this.todoCollapsed) {
+      const fromVault = this.plugin?.todos?.mapHasCollapsed && Array.isArray(this.plugin?.todos?.mapMeta?.collapsed) ? this.plugin.todos.mapMeta.collapsed : null;
+      const src = fromVault ?? (Array.isArray(this.plugin?.settings?.todoCollapsed) ? this.plugin.settings.todoCollapsed : []);
+      this.todoCollapsed = new Set(src.filter(v => typeof v === 'string' && v));
+    }
+    if (!this.resourceCollapsed) {
+      const fromVault = this.plugin?.resources?.hasCollapsed && Array.isArray(this.resourceMap?.collapsed) ? this.resourceMap.collapsed : null;
+      const src = fromVault ?? (Array.isArray(this.plugin?.settings?.resourceCollapsed) ? this.plugin.settings.resourceCollapsed : []);
+      this.resourceCollapsed = new Set(src.filter(v => typeof v === 'string' && v));
+    }
+    if (!this.ideaCollapsed) {
+      const fromVault = this.plugin?.ideas?.hasCollapsed && Array.isArray(this.ideaState?.collapsed) ? this.ideaState.collapsed : null;
+      const src = fromVault ?? (Array.isArray(this.plugin?.settings?.ideaCollapsed) ? this.plugin.settings.ideaCollapsed : []);
+      this.ideaCollapsed = new Set(src.filter(v => typeof v === 'string' && v));
+    }
   }
- }
- todoFilters(body,draw){
-  const bar=el(body,'div','jv-filters'),seg=el(bar,'div','jv-seg');
-  for(const [k,l] of [['all','全部领域'],...this.allDomains().map(d=>[d.id,d.name])])btn(seg,l,()=>{this.todoDomain=k;this.render();},this.todoDomain===k?'is-active':'');
-  const seg2=el(bar,'div','jv-seg');for(const [k,l] of [['open','未完成'],['doing','进行中'],['waiting','待裁决'],['done','已完成'],['archived','归档']])btn(seg2,l,()=>{this.taskFilter=k;this.render();},this.taskFilter===k?'is-active':'');
-  const search=el(bar,'input','jv-search');search.type='search';search.placeholder='搜索待办…';search.setAttribute('aria-label','搜索待办标题、描述与分类');search.value=this.todoQuery;
-  search.addEventListener('input',()=>{this.todoQuery=search.value;draw();});
- }
- todoViewSwitch(parent,current){const views=el(parent,'div','jv-seg');for(const [key,label,symbol] of [['todo','看板','layout-grid'],['timeline','时间轴','calendar-range'],['matrix','四象限','crosshair']])btn(views,label,()=>this.navigate(key),current===key?'is-active':'',symbol);}
- todoPlan(parent){
-  const panel=el(parent,'section','jv-plan-strip');const head=el(panel,'div','jv-plan-head');el(head,'div','jv-kicker','日历 · 安排依据');el(head,'span','jv-plan-note','截止条以未来 30 天为视窗；无日期显示未定');const cells=el(panel,'div','jv-plan-cells');const loading=el(cells,'div','jv-plan-cell');el(loading,'strong','','正在读取 Calendar.md');el(loading,'span','','只读取未勾选的日期锚点和近期截止日。');
-  const file=this.app.vault.getAbstractFileByPath?.('Calendar.md');if(!file||!this.app.vault.cachedRead){loading.empty();el(loading,'strong','','Calendar.md 未接入');el(loading,'span','','可直接点击顶部“日历”查看原日历。');return;}
-  this.app.vault.cachedRead(file).then(raw=>{
-   if(!cells.isConnected)return;cells.empty();const events=calendarEvents(raw);const event=events[0];const eventCell=el(cells,'div','jv-plan-cell');el(eventCell,'strong','','日历锚点');el(eventCell,'span','',event?`${event.dates.join('–')} · ${event.label.replace(/\[\[|\]\]/g,'')}`:'没有未勾选的日期锚点');
-   const open=(this.todos||[]).filter(isOpen),dated=open.filter(t=>t.due).sort((a,b)=>a.due.localeCompare(b.due));const dueCell=el(cells,'div','jv-plan-cell');el(dueCell,'strong','','先看有日期的卡');el(dueCell,'span','',dated.length?dated.slice(0,3).map(t=>`${t.title}（${dueLabel(t.due)}）`).join(' · '):'当前未完成卡没有明确截止日');
-   const advice=el(cells,'div','jv-plan-cell');el(advice,'strong','','排布建议');el(advice,'span','',event?`先裁定是否参加该日程；决定前，把临近截止卡放在前列，其他无日期卡按领域拖到后列。`:'先给真正有外部约束的卡补截止日，再拖动同一列内的执行顺序。');
-  }).catch(error=>{if(cells.isConnected){cells.empty();const failed=el(cells,'div','jv-plan-cell');el(failed,'strong','','Calendar.md 读取失败');el(failed,'span','',error.message);}});
- }
- todo(body){
-  this.todoCollapsed ||= new Set();body.classList.add('jv-board-page');const h=el(body,'header','jv-board-head'),title=el(h,'div','');el(title,'div','jv-kicker','待办与项目');el(title,'h1','jv-greet','待办看板');
-  const actions=el(h,'div','jv-actions');this.todoViewSwitch(actions,'todo');btn(actions,'新建待办',()=>new TodoCreateModal(this).open(),'jv-btn is-primary','plus');btn(actions,'Blux 云看板',()=>this.openBluxBoard(),'jv-btn','cloud');
-  let target;this.todoFilters(body,()=>draw());target=el(body,'div','jv-board');
-  const draw=()=>{
-   target.empty();const list=this.filteredTodos();this.mapVisible=list;const count=el(target,'p','jv-muted',list.length?`${list.length} 张卡片`:'没有符合条件的待办。');count.setAttribute('role','status');count.setAttribute('aria-live','polite');
-   const groups=new Map();for(const item of list){if(!groups.has(item.category))groups.set(item.category,[]);groups.get(item.category).push(item);}
-   const map=el(target,'div','jv-columns jv-task-tree');map.tabIndex=0;map.setAttribute('role','region');map.setAttribute('aria-label','待办思维导图');this.installBoardScroll(map);
-   const stage=el(map,'div','jv-map-stage');const center=el(stage,'div','jv-tree-root');center.dataset.kind='root';el(center,'strong','',this.mapAlias('root','待办'));el(center,'span','jv-tree-count',`${list.length} 项`);const branches=el(stage,'div','jv-tree-branches');
-   // 删掉的分类、以及属于删掉的领域的分类：不画；里面还没挂到别处的卡片进「待安置」。
-   const meta=this.mapMeta(),removedCats=new Set(meta.removedCategories),removedDoms=new Set(meta.removedDomains),inbox=[];
-   for(const [cat,items] of [...groups]){if(removedCats.has(cat)||removedDoms.has(items[0]?.domain)){for(const t of items)if(!this.mapPlacement(t))inbox.push(t);groups.delete(cat);}}
-   this.mapInbox=inbox;
-   const domains=this.allDomains({withInbox:true}),domainGroups=new Map(domains.map(domain=>[domain.id,[]]));for(const [cat,items] of groups){const domain=domains.find(entry=>entry.id===items[0]?.domain)||domains[domains.length-2];domainGroups.get(domain.id).push([cat,items]);}
-   const sides={right:el(branches,'div','jv-map-side is-right'),left:el(branches,'div','jv-map-side is-left')},weight={right:0,left:0};let order=0;
-   for(const domain of domains){const items=domainGroups.get(domain.id);if(domain.inbox&&!inbox.length&&!this.mapPlacedUnder('domain','inbox').length)continue;if(!items.length&&!domain.custom)continue;const size=items.reduce((sum,[,entries])=>sum+Math.max(1,entries.length),0)+1;const side=weight.right<=weight.left?'right':'left';weight[side]+=size;const node=this.todoMindDomain(sides[side],domain,items,map);if(node?.style)node.style.order=String(order++);}
-   this.installMapDnD(map);this.installTodoLinks(map);
-  };draw();
- }
- // Desktop mind map: connectors are drawn from measured node boxes so they follow wrapping, collapsing and removal.
- installTodoLinks(map){
-  if(typeof document==='undefined'||!document.createElementNS||!map.getBoundingClientRect)return;
-  const stage=map.querySelector('.jv-map-stage')||map,NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg');svg.setAttribute('class','jv-map-links');svg.setAttribute('aria-hidden','true');stage.prepend(svg);
-  let frame=0;const schedule=()=>{if(frame)return;frame=requestAnimationFrame(()=>{frame=0;this.drawTodoLinks(map,svg);});};
-  if(typeof ResizeObserver!=='undefined'){const ro=new ResizeObserver(schedule);this.trackMapObserver(ro);ro.observe(map);for(const node of map.querySelectorAll('.jv-card-row,.jv-col-head,.jv-mind-domain-head,.jv-note-head'))ro.observe(node);}
-  // Only structural changes redraw lines: added/removed nodes or fold state. Selection highlight changes are ignored.
-  const folded=v=>/\bis-collapsed\b/.test(v||'');
-  const matters=r=>{if(r.target===svg||svg.contains(r.target)||r.target.closest?.('.jv-map-zoom,.jv-map-overlay'))return false;if(r.type==='childList')return [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!n.classList?.contains('jv-map-input'));return folded(r.oldValue)!==folded(r.target.getAttribute('class'));};
-  if(typeof MutationObserver!=='undefined')this.trackMapObserver(new MutationObserver(records=>{if(records.some(matters))schedule();})).observe(stage,{subtree:true,childList:true,attributes:true,attributeFilter:['class'],attributeOldValue:true});
-  this.installTodoCanvas(map,stage,svg);schedule();
- }
- trackMapObserver(observer){(this.mapObservers||=[]).push(observer);return observer;}
- disconnectMapObservers(){for(const o of this.mapObservers||[])o.disconnect?.();this.mapObservers=[];}
- // Desktop map is a canvas: pinch (ctrl+wheel) zooms at the pointer, two-finger swipe or drag pans. Narrow panes keep native scrolling.
- installTodoCanvas(map,stage,svg){
-  if(stage===map)return;const view=this.todoMapView||(this.todoMapView={x:0,y:0,k:1,touched:false});const clamp=k=>Math.min(2.5,Math.max(.25,k));
-  // 是否画布模式只在尺寸变化时读一次，滚轮/拖动时不再强制重算样式。
-  let canvasOn=getComputedStyle(svg).display!=='none';const refreshActive=()=>{canvasOn=getComputedStyle(svg).display!=='none';};const active=()=>canvasOn;
-  const bar=el(map,'div','jv-map-zoom');const out=btn(bar,'',()=>zoomBy(1/1.2),'jv-map-zoom-btn','minus');out.setAttribute('aria-label','缩小');const label=btn(bar,'100%',()=>{view.touched=false;fit();},'jv-map-zoom-label');label.title='适应窗口';const inn=btn(bar,'',()=>zoomBy(1.2),'jv-map-zoom-btn','plus');inn.setAttribute('aria-label','放大');const fitBtn=btn(bar,'',()=>{view.touched=false;fit();},'jv-map-zoom-btn','scan');fitBtn.setAttribute('aria-label','适应窗口');fitBtn.title='适应窗口';
-  const text=label.querySelector('span');let shownZoom='';
-  const applyNow=()=>{map.classList.toggle('is-canvas',active());if(!active()){stage.style.transform='';return;}stage.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.k})`;const z=Math.round(view.k*100)+'%';if(text&&z!==shownZoom){shownZoom=z;text.textContent=z;}};
-  // 手势期间：每帧最多改一次 transform，并临时提升为独立图层；停下 160ms 后撤掉图层，让文字重新清晰。
-  let frame=0,idle=0;const apply=()=>{map.classList.add('is-moving');clearTimeout(idle);idle=setTimeout(()=>{map.classList.remove('is-moving');if(this.placeMapOverlay)this.placeMapOverlay();},160);idle?.unref?.();if(typeof requestAnimationFrame!=='function')return applyNow();if(!frame)frame=requestAnimationFrame(()=>{frame=0;applyNow();});};
-  const fit=()=>{if(!active())return apply();const W=map.clientWidth,H=map.clientHeight,w=stage.offsetWidth,h=stage.offsetHeight;if(!W||!w||!h)return;view.k=clamp(Math.min(1.15,(W-32)/w,(H-32)/h));view.x=(W-w*view.k)/2;view.y=(H-h*view.k)/2;apply();};
-  const zoomAt=(k,cx,cy)=>{k=clamp(k);view.x=cx-(cx-view.x)*k/view.k;view.y=cy-(cy-view.y)*k/view.k;view.k=k;view.touched=true;apply();};
-  const zoomBy=f=>zoomAt(view.k*f,map.clientWidth/2,map.clientHeight/2);
-  map.addEventListener('wheel',event=>{if(!active())return;event.preventDefault();const r=map.getBoundingClientRect(),unit=event.deltaMode===1?16:1;if(event.ctrlKey||event.metaKey)zoomAt(view.k*Math.exp(-event.deltaY*unit*(event.ctrlKey?.012:.002)),event.clientX-r.left,event.clientY-r.top);else{view.x-=event.deltaX*unit;view.y-=event.deltaY*unit;view.touched=true;apply();}},{passive:false});
-  // Pointer capture only starts after a real drag, so a plain click still reaches the node under the pointer.
-  let drag=null;map.addEventListener('pointerdown',event=>{if(!active()||event.button!==0||event.target.closest('button,a,input,[data-kind],.jv-card,.jv-map-zoom'))return;drag={id:event.pointerId,x:event.clientX,y:event.clientY,x0:event.clientX,y0:event.clientY,moving:false};});
-  map.addEventListener('pointermove',event=>{if(!drag||event.pointerId!==drag.id)return;if(!drag.moving){if(Math.hypot(event.clientX-drag.x0,event.clientY-drag.y0)<4)return;drag.moving=true;map.setPointerCapture?.(event.pointerId);map.classList.add('is-panning');}view.x+=event.clientX-drag.x;view.y+=event.clientY-drag.y;drag.x=event.clientX;drag.y=event.clientY;view.touched=true;apply();});
-  const end=()=>{drag=null;map.classList.remove('is-panning');};map.addEventListener('pointerup',end);map.addEventListener('pointercancel',end);
-  map.addEventListener('keydown',event=>{if(!active()||event.target!==map)return;if(event.key==='+'||event.key==='=')zoomBy(1.2);else if(event.key==='-')zoomBy(1/1.2);else if(event.key==='0'){view.touched=false;fit();}else return;event.preventDefault();});
-  this.todoMap={map,stage,view,apply,active};this.installTodoMapEditing(map,stage,active);
-  const settle=()=>{refreshActive();if(view.touched)apply();else fit();};if(typeof ResizeObserver!=='undefined'){const ro=new ResizeObserver(()=>requestAnimationFrame(settle));this.trackMapObserver(ro);ro.observe(map);ro.observe(stage);}requestAnimationFrame(settle);
- }
- // XMind-style editing on the desktop map: click selects, Space/F2/double-click edits, Enter adds a sibling text node, Tab adds a child text node.
- installTodoMapEditing(map,stage,active){
-  const overlay=el(stage,'div','jv-map-overlay');
-  const addSib=btn(overlay,'',()=>this.mapAdd('sibling'),'jv-map-add is-sibling','plus');addSib.setAttribute('aria-label','新建同级节点（Enter）');addSib.title='新建同级节点（Enter）';
-  const addChild=btn(overlay,'',()=>this.mapAdd('child'),'jv-map-add is-child','plus');addChild.setAttribute('aria-label','新建子节点（Tab）');addChild.title='新建子节点（Tab）';
-  Object.assign(this.todoMap,{overlay,addSib,addChild});
-  const controls='.jv-check,.jv-col-toggle,.jv-map-fold,.jv-node-fold,.jv-note-convert,.jv-map-add,.jv-icon-btn,.jv-map-zoom,.jv-card-detail,.jv-map-input';
-  map.addEventListener('click',event=>{if(!active()||event.target.closest(controls))return;event.stopPropagation();event.preventDefault();this.mapSelect(event.target.closest('[data-kind]'));map.focus({preventScroll:true});},true);
-  map.addEventListener('paste',event=>{if(!active()||event.target?.closest?.('input,textarea,.jv-map-input'))return;const node=this.mapSelected();if(!node)return;const text=event.clipboardData?.getData?.('text/plain')||'';if(!text.trim())return;event.preventDefault();this.pasteMapNodes(node,text).catch(report);});
-  map.addEventListener('dblclick',event=>{if(!active()||event.target.closest(controls))return;const node=event.target.closest('[data-kind]');if(!node)return;event.preventDefault();this.mapSelect(node);this.mapEdit();});
-  map.addEventListener('contextmenu',event=>{if(!active())return;const head=event.target.closest('[data-kind="category"],[data-kind="domain"],[data-kind="root"]');if(head){event.preventDefault();this.mapSelect(head,{reveal:false});this.mapNodeMenu(head,event);return;}const node=event.target.closest('[data-kind="note"]');if(!node)return;const note=(this.todoNotes||[]).find(n=>n.id===node.dataset.noteId);if(!note)return;event.preventDefault();this.mapSelect(node,{reveal:false});this.mapNoteMenu(note,event);});
-  map.addEventListener('keydown',event=>{
-   if(!active()||event.isComposing||event.target.closest?.('.jv-map-input'))return;const node=this.mapSelected();if(!node)return;const k=event.key,kind=node.dataset.kind;
-   if(k===' '||k==='F2')this.mapEdit();
-   else if(k==='Enter'){if(event.metaKey||event.ctrlKey){if(kind==='task')node.querySelector('.jv-card-detail')?.click();else if(kind==='note'){const note=this.todoNotes.find(n=>n.id===node.dataset.noteId);if(note)this.convertMapNote(note);}}else this.mapAdd('sibling');}
-   else if(k==='Tab')this.mapAdd(event.shiftKey?'parent':'child');
-   else if(k==='Delete'||k==='Backspace'){if(kind==='note'){const note=this.todoNotes.find(n=>n.id===node.dataset.noteId);if(note)this.deleteMapNote(note).catch(report);}else if(kind==='category')this.deleteCategory(node.dataset.category).catch(report);else if(kind==='domain'&&node.dataset.domain!=='inbox')this.deleteDomain(node.dataset.domain).catch(report);else new Notice(kind==='task'?'任务卡请用 ✓ 完成，或在详情里删除。':'这一层不能删除。');}
-   else if(k==='Escape')this.mapSelect(null);
-   else if(k.startsWith('Arrow'))this.mapMove(k);
-   else return;
-   event.preventDefault();event.stopPropagation();
-  });
-  requestAnimationFrame(()=>{const node=this.findMapNode(this.todoSel);if(node){this.mapSelect(node,{reveal:false});const ae=document.activeElement;if(!ae||ae===document.body||!ae.isConnected||ae.closest?.('.jv-task-tree'))map.focus({preventScroll:true});}else this.placeMapOverlay();});
- }
- mapKey(node){const k=node?.dataset.kind;return k==='root'?'root':k==='domain'?node.dataset.domain:k==='category'?node.dataset.category:k==='task'?node.dataset.todoPath:k==='note'?node.dataset.noteId:null;}
- findMapNode(sel){if(!sel||!this.todoMap?.stage?.isConnected)return null;return [...this.todoMap.stage.querySelectorAll(`[data-kind="${sel.kind}"]`)].find(node=>this.mapKey(node)===sel.key)||null;}
- mapSelected(){const node=this.findMapNode(this.todoSel);return node&&!node.closest('.is-draft')?node:null;}
- mapSelect(node,{reveal=true}={}){
-  const stage=this.todoMap?.stage;if(!stage)return;for(const old of stage.querySelectorAll('.is-selected'))old.classList.remove('is-selected');
-  this.todoSel=node?{kind:node.dataset.kind,key:this.mapKey(node)}:null;if(node)node.classList.add('is-selected');this.placeMapOverlay();if(node&&reveal)this.mapReveal(node);
- }
- mapReveal(node){
-  const {map,view,apply}=this.todoMap||{};if(!map||!view)return;const target=node.matches('.jv-card')?node.querySelector(':scope > .jv-card-row')||node:node;const m=map.getBoundingClientRect(),r=target.getBoundingClientRect(),pad=40;let dx=0,dy=0;
-  if(r.left<m.left+pad)dx=m.left+pad-r.left;else if(r.right>m.right-pad)dx=Math.max(m.right-pad-r.right,m.left+pad-r.left);
-  if(r.top<m.top+pad)dy=m.top+pad-r.top;else if(r.bottom>m.bottom-pad-44)dy=m.bottom-pad-44-r.bottom;
-  if(dx||dy){view.x+=dx;view.y+=dy;view.touched=true;apply();}
- }
- mapSide(node){return node?.closest?.('.jv-map-side')?.classList.contains('is-left')?-1:1;}
- mapBox(node){const stage=this.todoMap.stage,base=stage.getBoundingClientRect(),k=base.width/(stage.offsetWidth||1)||1,r=node.getBoundingClientRect();return{l:(r.left-base.left)/k,r:(r.right-base.left)/k,t:(r.top-base.top)/k,b:(r.bottom-base.top)/k,w:r.width/k,h:r.height/k};}
- // Structure helpers: an "item" is the block that holds a node plus its children.
- mapItem(node){const k=node?.dataset.kind;return k==='domain'?node.closest('.jv-mind-domain'):k==='category'?node.closest('.jv-mind-column'):k==='task'?node:k==='note'?node.closest('.jv-note'):null;}
- mapItemNode(item){if(!item)return null;if(item.matches('.jv-mind-domain'))return item.querySelector(':scope > .jv-mind-domain-head');if(item.matches('.jv-mind-column'))return item.querySelector(':scope > .jv-col-head');if(item.matches('.jv-card'))return item;return item.querySelector(':scope > .jv-note-head');}
- mapParentItem(item){return item?.parentElement?.closest('.jv-mind-domain,.jv-mind-column,.jv-card,.jv-note')||null;}
- mapKids(item){const box=this.mapChildBox(item,false);return box?[...box.children].filter(c=>c.matches('.jv-mind-column,.jv-card,.jv-note')&&!c.classList.contains('is-draft')):[];}
- mapChildBox(item,create=true){
-  if(item.matches('.jv-mind-domain'))return item.querySelector(':scope > .jv-mind-categories');if(item.matches('.jv-mind-column'))return item.querySelector(':scope > .jv-cards')||(create?el(item,'div','jv-cards'):null);
-  const cls=item.matches('.jv-card')?'jv-node-children':'jv-note-children';return item.querySelector(':scope > .'+cls)||(create?el(item,'div',cls):null);
- }
- mapRef(item){if(item.matches('.jv-mind-domain'))return{kind:'domain',key:item.dataset.domain};if(item.matches('.jv-mind-column'))return{kind:'category',key:item.dataset.category};if(item.matches('.jv-card'))return{kind:'task',key:item.dataset.todoPath};return{kind:'note',key:item.dataset.noteId};}
- mapExpand(item){
-  if(!item?.classList.contains('is-collapsed'))return;const fold=item.matches('.jv-mind-domain')?item.querySelector(':scope > .jv-mind-domain-head .jv-map-fold'):item.matches('.jv-mind-column')?item.querySelector(':scope > .jv-col-head .jv-col-toggle'):item.querySelector(':scope > .jv-card-row .jv-node-fold, :scope > .jv-note-head .jv-node-fold');
-  if(fold)fold.click();else item.classList.remove('is-collapsed');
- }
- placeMapOverlay(){
-  const m=this.todoMap;if(!m?.overlay)return;const node=this.mapSelected(),kind=node?.dataset.kind,on=node&&m.active();
-  const sib=on&&['task','note','category'].includes(kind),child=on&&kind!=='root';m.addSib.hidden=!sib;m.addChild.hidden=!child;if(!sib&&!child)return;
-  const anchor=kind==='task'?node.querySelector(':scope > .jv-card-row')||node:kind==='domain'?node.querySelector('.jv-mind-domain-toggle')||node:node;const B=this.mapBox(anchor),s=this.mapSide(node),item=this.mapItem(node);
-  const hasFold=kind==='domain'||kind==='category'||this.mapKids(item).length>0;
-  if(sib){m.addSib.style.left=(B.l+B.w/2-9)+'px';m.addSib.style.top=(B.b-5)+'px';}
-  if(child){const off=hasFold?30:10;m.addChild.style.left=(s>0?B.r+off:B.l-off-22)+'px';m.addChild.style.top=(B.t+B.h/2-11)+'px';}
- }
- mapMove(key){
-  const node=this.mapSelected();if(!node)return;const kind=node.dataset.kind,s=this.mapSide(node),stage=this.todoMap.stage;let next=null;
-  if(kind==='root'){if(key==='ArrowRight'||key==='ArrowLeft')next=stage.querySelector(`.jv-map-side.${key==='ArrowRight'?'is-right':'is-left'} .jv-mind-domain-head`);}
-  else{const item=this.mapItem(node),outward=(key==='ArrowRight'&&s>0)||(key==='ArrowLeft'&&s<0),inward=(key==='ArrowLeft'&&s>0)||(key==='ArrowRight'&&s<0);
-   if(key==='ArrowUp'||key==='ArrowDown'){const peers=[...item.parentElement.children].filter(c=>c.matches('.jv-mind-domain,.jv-mind-column,.jv-card,.jv-note')&&!c.classList.contains('is-draft'));next=this.mapItemNode(peers[peers.indexOf(item)+(key==='ArrowUp'?-1:1)]);}
-   else if(outward){if(!item.classList.contains('is-collapsed'))next=this.mapItemNode(this.mapKids(item)[0]);}
-   else if(inward)next=this.mapItemNode(this.mapParentItem(item))||stage.querySelector('.jv-tree-root');}
-  if(next)this.mapSelect(next);
- }
- mapEdit(){
-  const node=this.mapSelected();if(!node)return;const kind=node.dataset.kind;
-  if(kind==='note'){const note=(this.todoNotes||[]).find(n=>n.id===node.dataset.noteId),label=node.querySelector('.jv-note-text');if(!note||!label)return;return this.mapInput(label,note.text,async text=>{if(text===note.text)return;note.text=text;await this.saveMapNotes();this.render();});}
-  if(kind==='root'||kind==='domain'||kind==='category')return this.editMapAlias(node);
-  if(kind!=='task')return;
-  const todo=(this.todos||[]).find(t=>t.path===node.dataset.todoPath),label=node.querySelector('.jv-card-open > span');if(!todo||!label)return;
-  this.mapInput(label,todo.title,async title=>{if(title===todo.title)return;this.todoMutating=true;let path;try{path=await this.plugin.todos.rename(todo,title);this.todoSel={kind:'task',key:path};}finally{this.todoMutating=false;this.pendingRefresh=false;}
-   const placements=this.mapMeta().placements;if(path!==todo.path&&placements[todo.path]){placements[path]=placements[todo.path];delete placements[todo.path];await this.saveMapNotes();}
-   if(path!==todo.path&&Array.isArray(this.todoNotes)&&this.todoNotes.some(n=>n.parent?.kind==='task'&&n.parent.key===todo.path)){for(const n of this.todoNotes)if(n.parent?.kind==='task'&&n.parent.key===todo.path)n.parent.key=path;await this.saveMapNotes();}
-   await this.refresh();});
- }
- mapInput(anchor,value,commit,{placeholder='',cancel}={}){
-  const stage=this.todoMap.stage,B=this.mapBox(anchor),style=getComputedStyle(anchor),input=el(stage,'input','jv-map-input');input.type='text';input.value=value;input.placeholder=placeholder;
-  Object.assign(input.style,{left:(B.l-6)+'px',top:(B.t+B.h/2)+'px',minWidth:Math.max(B.w+12,120)+'px',fontSize:style.fontSize,fontWeight:style.fontWeight});
-  anchor.style.visibility='hidden';let done=false;
-  const finish=async ok=>{if(done)return;done=true;const text=input.value.replace(/\s+/g,' ').trim();input.remove();anchor.style.visibility='';this.todoMap.map.focus({preventScroll:true});
-   if(ok&&text){try{await commit(text);}catch(error){report(error);cancel?.();}}else cancel?.();if(this.pendingRefresh)this.scheduleRefresh();};
-  input.addEventListener('keydown',event=>{event.stopPropagation();if(event.isComposing||event.keyCode===229)return;if(event.key==='Enter'||event.key==='Tab'){event.preventDefault();finish(true);}else if(event.key==='Escape'){event.preventDefault();finish(false);}});
-  input.addEventListener('blur',()=>finish(true));input.addEventListener('pointerdown',event=>event.stopPropagation());
-  input.focus({preventScroll:true});input.select();
- }
- mapAdd(mode){
-  const node=this.mapSelected();if(!node)return;const kind=node.dataset.kind;
-  if(mode==='parent'){new Notice('暂不支持把节点向上提一级。');return;}
-  if(kind==='root'||(kind==='domain'&&mode==='sibling'))return this.proposeDomain();
-  const item=this.mapItem(node);
-  if(mode==='child'){this.mapExpand(item);return this.mapDraftNote(item,null);}
-  return this.mapDraftNote(this.mapParentItem(item),item);
- }
- // Draft a text node under parentItem (after `after`, or at the end); commit writes it to 导图节点.json.
- mapDraftNote(parentItem,after){
-  if(!parentItem)return;if(!Array.isArray(this.todoNotes)){report(new Error('待办/导图节点.json 读取失败，先修好这个文件再新建节点。'));return;}
-  const box=this.mapChildBox(parentItem),parent=this.mapRef(parentItem);for(const hint of box.querySelectorAll(':scope > .jv-muted'))hint.remove();
-  const draft=el(box,'div','jv-note is-draft');if(after&&after.parentElement===box)after.after(draft);const head=el(draft,'div','jv-note-head');const label=el(head,'span','jv-note-text','新节点');
-  requestAnimationFrame(()=>this.mapInput(label,'',async text=>{
-   const note={id:'n'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),text,parent};const afterId=after?.matches('.jv-note')?after.dataset.noteId:null;
-   const at=afterId?this.todoNotes.findIndex(n=>n.id===afterId):-1;if(at>=0)this.todoNotes.splice(at+1,0,note);else this.todoNotes.push(note);
-   try{await this.saveMapNotes();}catch(error){this.todoNotes=this.todoNotes.filter(n=>n!==note);throw error;}
-   draft.remove();this.todoSel={kind:'note',key:note.id};this.render();
-  },{placeholder:'新节点',cancel:()=>draft.remove()}));
- }
- drawTodoLinks(map,svg){
-  if(!map.isConnected)return;while(svg.firstChild)svg.removeChild(svg.firstChild);
-  if(getComputedStyle(svg).display==='none')return;
-  const stage=svg.parentNode,NS='http://www.w3.org/2000/svg',base=stage.getBoundingClientRect(),W=stage.offsetWidth,H=stage.offsetHeight,k=base.width/(W||1)||1;svg.setAttribute('width',W);svg.setAttribute('height',H);svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
-  const box=node=>{const r=node.getBoundingClientRect();return{l:(r.left-base.left)/k,r:(r.right-base.left)/k,y:((r.top+r.bottom)/2-base.top)/k,w:r.width/k};};
-  const path=(d,color,width,dashed)=>{const p=document.createElementNS(NS,'path');p.setAttribute('d',d);p.setAttribute('stroke',color);p.setAttribute('stroke-width',width);if(dashed)p.setAttribute('stroke-dasharray','5 5');p.setAttribute('fill','none');p.setAttribute('stroke-linecap','round');svg.appendChild(p);};
-  const elbow=(x0,y0,x1,y1,s)=>{const xm=x0+s*Math.min(24,Math.abs(x1-x0)/2),dy=y1-y0;if(Math.abs(dy)<1.5)return`M${x0} ${y0} H${x1}`;const r=Math.min(9,Math.abs(dy)/2,Math.abs(xm-x0)),v=Math.sign(dy);return`M${x0} ${y0} H${xm-s*r} Q${xm} ${y0} ${xm} ${y0+v*r} V${y1-v*r} Q${xm} ${y1} ${xm+s*r} ${y1} H${x1}`;};
-  const root=map.querySelector('.jv-tree-root');if(!root)return;const R=box(root);
-  for(const domain of map.querySelectorAll('.jv-mind-domain')){
-   const s=domain.closest('.jv-map-side')?.classList.contains('is-left')?-1:1,color=getComputedStyle(domain).getPropertyValue('--jv-mind-color').trim()||'currentColor',head=domain.querySelector('.jv-mind-domain-toggle');if(!head)continue;const D=box(head);
-   const x0=s>0?R.r+6:R.l-6,x1=s>0?D.l:D.r,y0=R.y+Math.max(-14,Math.min(14,(D.y-R.y)*.12));path(`M${x0} ${y0} C${x0+s*Math.abs(x1-x0)*.55} ${y0}, ${x1-s*Math.abs(x1-x0)*.45} ${D.y}, ${x1} ${D.y}`,color,2.4);
-   if(domain.classList.contains('is-collapsed'))continue;
-   const anchorOf=item=>item.matches('.jv-mind-column')?item.querySelector(':scope > .jv-col-head'):item.matches('.jv-card')?item.querySelector(':scope > .jv-card-row')||item:item.querySelector(':scope > .jv-note-head');
-   const kidsOf=box=>box?[...box.children].filter(c=>c.matches('.jv-mind-column,.jv-card,.jv-note')):[];
-   const boxOf=item=>item.querySelector(item.matches('.jv-mind-column')?':scope > .jv-cards':item.matches('.jv-card')?':scope > .jv-node-children':':scope > .jv-note-children');
-   const link=(P,item,width)=>{const anchor=anchorOf(item);if(!anchor)return;const A=box(anchor);path(elbow(s>0?P.r:P.l,P.y,s>0?A.l:A.r,A.y,s),color,width,item.classList.contains('jv-drop-ghost'));if(!item.classList.contains('is-collapsed'))for(const kid of kidsOf(boxOf(item)))link(A,kid,1.5);};
-   for(const item of kidsOf(domain.querySelector(':scope > .jv-mind-categories')))link(D,item,2);
+
+  trackMapObserver(obs) {
+    if (!obs) return;
+    if (!this._mapObservers) this._mapObservers = new Set();
+    this._mapObservers.add(obs);
   }
-  this.placeMapOverlay?.(map);
- }
- // Text nodes (not task cards) live in 待办/导图节点.json; parent = {kind: domain|category|task|note, key}.
- mapNotesUnder(kind,key){return (this.todoNotes||[]).filter(n=>n.parent?.kind===kind&&n.parent?.key===key);}
- renderMapNotes(container,kind,key){for(const note of this.mapNotesUnder(kind,key))this.renderMapNote(container,note);}
- mapNoteChildren(item,head,kind,key,cls){
-  const kids=this.mapNotesUnder(kind,key),tasks=kind==='note'?this.mapPlacedUnder('note',key):[];if(!kids.length&&!tasks.length)return;const ck=kind+':'+key,collapsed=this.todoCollapsed?.has(ck);if(collapsed)item.classList.add('is-collapsed');
-  const fold=btn(head,'',()=>{const next=!this.todoCollapsed.has(ck);if(next)this.todoCollapsed.add(ck);else this.todoCollapsed.delete(ck);item.classList.toggle('is-collapsed',next);fold.setAttribute('aria-label',next?'展开':'折叠');},'jv-node-fold');fold.dataset.count=String(kids.length+tasks.length);fold.setAttribute('aria-label',collapsed?'展开':'折叠');
-  const box=el(item,'div',cls);this.renderOrdered(kind+':'+key,[...tasks.map(todo=>({key:'task:'+todo.path,render:()=>{const card=this.todoCard(box,todo,true);this.installTodoDrag(card,todo,this.todoMap?.map);}})),...kids.map(note=>({key:'note:'+note.id,render:()=>this.renderMapNote(box,note)}))]);
- }
- renderMapNote(container,note){
-  const wrap=el(container,'div','jv-note');wrap.dataset.noteId=note.id;const head=el(wrap,'div','jv-note-head');head.dataset.kind='note';head.dataset.noteId=note.id;el(head,'span','jv-note-text',note.text);
-  const convert=btn(head,'',()=>this.convertMapNote(note),'jv-note-convert','square-check-big');convert.setAttribute('aria-label','转为任务卡片：'+note.text);convert.title='转为任务卡片（右键看更多）';
-  this.installMapDragSource(head,{kind:'note',key:note.id});
-  this.mapNoteChildren(wrap,head,'note',note.id,'jv-note-children');return wrap;
- }
- async saveMapNotes(){
-  if(!Array.isArray(this.todoNotes))throw new Error('待办/导图节点.json 读取失败，先修好这个文件再编辑导图节点。');
-  this.ignoredTodoModifyPath=this.plugin.todos.notesPath;clearTimeout(this.todoModifyIgnoreTimer);this.todoModifyIgnoreTimer=setTimeout(()=>{if(this.ignoredTodoModifyPath===this.plugin.todos.notesPath)this.ignoredTodoModifyPath=null;},1500);
-  await this.plugin.todos.saveNotes(this.todoNotes);
- }
- // ⌘V：剪贴板每行一个子节点，缩进表示层级，去掉 - * 1. [ ] 之类的列表记号。
- async pasteMapNodes(node,text){
-  if(node.dataset.kind==='root'){new Notice('先选中一个领域或节点，再粘贴。');return;}
-  if(!Array.isArray(this.todoNotes))throw new Error('待办/导图节点.json 读取失败，先修好这个文件再粘贴。');
-  const item=this.mapItem(node);if(!item)return;const parent=this.mapRef(item),added=[],stack=[{indent:-1,ref:parent}];
-  for(const raw of String(text).replace(/\r\n?/g,'\n').split('\n').slice(0,200)){
-   const indent=(raw.match(/^[ \t]*/)[0]).replace(/\t/g,'    ').length,label=raw.trim().replace(/^(?:[-*+•]\s+|\d+[.)、]\s*)?(?:\[[ xX]\]\s*)?/,'').replace(/\s+/g,' ').trim().slice(0,500);if(!label)continue;
-   while(stack.length>1&&stack[stack.length-1].indent>=indent)stack.pop();
-   const note={id:'n'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)+added.length,text:label,parent:{...stack[stack.length-1].ref}};added.push(note);stack.push({indent,ref:{kind:'note',key:note.id}});
+
+  disconnectMapObservers() {
+    if (!this._mapObservers?.size) return;
+    for (const obs of this._mapObservers) {
+      try { obs.disconnect(); } catch (_) {}
+    }
+    this._mapObservers.clear();
   }
-  if(!added.length)return;this.todoNotes.push(...added);
-  try{await this.saveMapNotes();}catch(error){const ids=new Set(added.map(n=>n.id));this.todoNotes=this.todoNotes.filter(n=>!ids.has(n.id));throw error;}
-  for(const key of [parent.key,parent.kind+':'+parent.key])this.todoCollapsed?.delete(key);
-  this.todoSel={kind:'note',key:added[0].id};new Notice(`已粘贴 ${added.length} 个节点`);this.render();
- }
- mapNoteDescendants(id){const out=new Set([id]);let grew=true;while(grew){grew=false;for(const n of this.todoNotes||[])if(n.parent?.kind==='note'&&out.has(n.parent.key)&&!out.has(n.id)){out.add(n.id);grew=true;}}return out;}
- async deleteMapNote(note){
-  const ids=this.mapNoteDescendants(note.id);if(ids.size>1&&!window.confirm(`删除「${note.text}」和它下面的 ${ids.size-1} 个节点？`))return;
-  const parent=note.parent,placements=this.mapMeta().placements;for(const [path,id] of Object.entries(placements))if(ids.has(id))delete placements[path];this.todoNotes=this.todoNotes.filter(n=>!ids.has(n.id));await this.saveMapNotes();this.todoSel=parent?.kind==='note'?{kind:'note',key:parent.key}:parent?.kind==='domain'?{kind:'domain',key:parent.key}:parent;this.render();
- }
- mapNoteCategory(note){
-  let ref=note.parent;for(let guard=0;ref&&guard<100;guard++){if(ref.kind==='category')return ref.key;if(ref.kind==='task')return (this.todos||[]).find(t=>t.path===ref.key)?.category;if(ref.kind!=='note')return '';ref=(this.todoNotes||[]).find(n=>n.id===ref.key)?.parent;}return '';
- }
- convertMapNote(note){
-  new TodoCreateModal(this,{title:note.text,category:this.mapNoteCategory(note),onCreated:async file=>{for(const n of this.todoNotes)if(n.parent?.kind==='note'&&n.parent.key===note.id)n.parent={kind:'task',key:file.path};this.todoNotes=this.todoNotes.filter(n=>n.id!==note.id);this.todoSel={kind:'task',key:file.path};await this.saveMapNotes();}}).open();
- }
- mapMeta(){const todos=this.plugin.todos;if(!todos.mapMeta)todos.mapMeta={placements:{},aliases:{}};todos.mapMeta.placements||={};todos.mapMeta.aliases||={};todos.mapMeta.labels||=[];todos.mapMeta.domains||=[];todos.mapMeta.categoryDomains||={};todos.mapMeta.order||={};todos.mapMeta.removedCategories||=[];todos.mapMeta.removedDomains||=[];return todos.mapMeta;}
- // 内置领域 + 自定义领域；「Agent 系统」是兜底，始终排最后。
- // 导图里删掉的领域不再出现；「待安置」收纳被删掉的领域/分类里还没安排去处的卡片。
- allDomains({withRemoved=false,withInbox=false}={}){const meta=this.mapMeta(),gone=new Set(withRemoved?[]:meta.removedDomains),custom=meta.domains.map(d=>({...d,label:d.proposed?'PROPOSED':d.name.toUpperCase(),custom:true}));const list=[...DOMAINS.slice(0,-1),...custom,DOMAINS[DOMAINS.length-1]].filter(d=>!gone.has(d.id));return withInbox?[...list,INBOX_DOMAIN]:list;}
- applyCustomDomains(){const meta=this.mapMeta(),custom=meta.domains,ids=new Set(this.allDomains().map(d=>d.id));for(const t of this.todos||[]){const moved=meta.categoryDomains[t.category];t.domain=moved&&ids.has(moved)?moved:domainOf(t.category,custom);}}
- naturalDomain(cat){return domainOf(cat,this.mapMeta().domains);}
- // 导图里的拖放不受文件夹约束：文字节点直接改父节点；分类换领域只记为「待整理」。
- mapNoteRefOk(id,ref){if(ref.kind!=='note')return true;return !this.mapNoteDescendants(id).has(ref.key);}
- async moveMapNote(id,ref){
-  const note=(this.todoNotes||[]).find(n=>n.id===id);if(!note)return;if(!this.mapNoteRefOk(id,ref)){new Notice('不能拖到它自己下面。');return;}
-  if(note.parent?.kind===ref.kind&&note.parent?.key===ref.key)return;const before=note.parent;note.parent={kind:ref.kind,key:ref.key};
-  this.todoNotes=[...this.todoNotes.filter(n=>n!==note),note];try{await this.saveMapNotes();}catch(error){note.parent=before;throw error;}
-  if(ref.kind==='category'){const col=(this.todos||[]).find(t=>t.category===ref.key);if(col)this.todoCollapsed?.delete(ref.key);}this.todoSel={kind:'note',key:id};this.render();
- }
- async moveCategoryToDomain(cat,domainId){
-  const meta=this.mapMeta(),natural=this.naturalDomain(cat),prev=meta.categoryDomains[cat];
-  if(domainId===natural)delete meta.categoryDomains[cat];else meta.categoryDomains[cat]=domainId;
-  try{await this.saveMapNotes();}catch(error){if(prev)meta.categoryDomains[cat]=prev;else delete meta.categoryDomains[cat];throw error;}
-  this.applyCustomDomains();new Notice(domainId===natural?'已放回原领域':'已移到新领域（文件夹待整理，说「update todo」时由 Agent 搬）');this.todoSel={kind:'category',key:cat};this.render();
- }
- // 导图拖放：一个监听器管全图。节点上下边缘 = 插到它前/后（兄弟），中间 = 变成它的子节点；
- // 落点处放一个虚线幽灵节点，连线也画成虚线。只有落点变化时才动 DOM。
- mapDropAllowed(dragKind,parentKind){if(dragKind==='note')return ['domain','category','task','note'].includes(parentKind);if(dragKind==='task')return ['domain','category','note'].includes(parentKind);if(dragKind==='category')return parentKind==='domain';return false;}
- mapItemKey(item){if(item.classList.contains('jv-drop-ghost'))return 'ghost';if(item.matches('.jv-mind-column'))return 'category:'+item.dataset.category;if(item.matches('.jv-card'))return 'task:'+item.dataset.todoPath;if(item.matches('.jv-note'))return 'note:'+item.dataset.noteId;return '';}
- mapDropTarget(event,drag){
-  const dragItem=drag.el?(drag.kind==='task'?drag.el:this.mapItem(drag.el)):null;
-  const head=event.target?.closest?.('.jv-mind-domain-head,.jv-col-head,.jv-card-row,.jv-note-head');
-  if(head?.closest('.jv-drop-ghost')||event.target?.closest?.('.jv-drop-ghost'))return this.mapGhostTarget;
-  if(!head)return this.mapGapTarget(event,drag,dragItem);
-  const node=head.matches('.jv-card-row')?head.closest('.jv-card'):head,item=this.mapItem(node);if(!item)return null;
-  if(dragItem&&(dragItem===item||dragItem.contains(item)))return null;
-  const r=head.getBoundingClientRect(),rel=r.height?(event.clientY-r.top)/r.height:.5,kind=node.dataset.kind;
-  const asChild=()=>{const ref=this.mapRef(item);return this.mapDropAllowed(drag.kind,ref.kind)?{parentItem:item,parentRef:ref,refEl:null,id:ref.kind+':'+ref.key+'|end'}:null;};
-  const asSibling=after=>{const parentItem=this.mapParentItem(item);if(!parentItem)return null;const ref=this.mapRef(parentItem);if(!this.mapDropAllowed(drag.kind,ref.kind))return null;let refEl=after?item.nextElementSibling:item;while(refEl&&(refEl===dragItem||refEl.classList.contains('jv-drop-ghost')||!this.mapItemKey(refEl)))refEl=refEl.nextElementSibling;return {parentItem,parentRef:ref,refEl,id:ref.kind+':'+ref.key+'|'+(refEl?this.mapItemKey(refEl):'end')};};
-  if(kind==='domain')return asChild();
-  if(rel<.3)return asSibling(false)||asChild();if(rel>.7)return asSibling(true)||asChild();return asChild()||asSibling(rel>=.5);
- }
- // 指针落在两张卡之间的空隙里：按指针高度在这一列兄弟中找插入位置。
- mapGapTarget(event,drag,dragItem){
-  const box=event.target?.closest?.('.jv-cards,.jv-note-children,.jv-node-children,.jv-mind-categories');if(!box)return null;
-  const parentItem=box.parentElement;if(!parentItem||(dragItem&&(dragItem===parentItem||dragItem.contains(parentItem))))return null;
-  const ref=this.mapRef(parentItem);if(!this.mapDropAllowed(drag.kind,ref.kind))return null;
-  const siblings=[...box.children].filter(c=>c!==dragItem&&this.mapItemKey(c)&&this.mapItemKey(c)!=='ghost');
-  const anchorOf=c=>c.matches('.jv-card')?c.querySelector(':scope > .jv-card-row')||c:this.mapItemNode(c)||c;const refEl=siblings.find(c=>{const a=anchorOf(c).getBoundingClientRect();return event.clientY<a.top+a.height/2;})||null;
-  return {parentItem,parentRef:ref,refEl,id:ref.kind+':'+ref.key+'|'+(refEl?this.mapItemKey(refEl):'end')};
- }
- showMapGhost(target){
-  if(this.mapGhostTarget?.id===target.id)return;this.mapGhostTarget=target;
-  for(const n of this.contentEl.querySelectorAll('.is-drop-target'))n.classList.remove('is-drop-target');this.mapItemNode(target.parentItem)?.classList.add('is-drop-target');
-  if(target.parentItem.classList.contains('is-collapsed')){this.mapGhost?.remove();return;}
-  if(!this.mapGhost){this.mapGhost=target.parentItem.ownerDocument.createElement('div');this.mapGhost.className='jv-note jv-drop-ghost';this.mapGhost.setAttribute('aria-hidden','true');const h=this.mapGhost.ownerDocument.createElement('div');h.className='jv-note-head';h.textContent=this.mapDrag?.kind==='task'?'放到这里':'放到这里';this.mapGhost.append(h);}
-  const box=this.mapChildBox(target.parentItem);for(const hint of box.querySelectorAll?.(':scope > .jv-muted')||[])hint.remove();box.insertBefore(this.mapGhost,target.refEl&&target.refEl.parentElement===box?target.refEl:null);
- }
- installMapDnD(map){
-  // 拖动时滚轮用不了：指针贴近导图边缘 60px 内就自动往那边平移。
-  const edgePan=event=>{const {view,apply}=this.todoMap||{};if(!view||!apply)return;const r=map.getBoundingClientRect(),e=60,step=(d)=>Math.round((e-d)/e*18);let dx=0,dy=0;
-   if(event.clientX<r.left+e)dx=step(event.clientX-r.left);else if(event.clientX>r.right-e)dx=-step(r.right-event.clientX);if(event.clientY<r.top+e)dy=step(event.clientY-r.top);else if(event.clientY>r.bottom-e)dy=-step(r.bottom-event.clientY);
-   if(dx||dy){view.x+=dx;view.y+=dy;view.touched=true;apply();}};
-  map.addEventListener('dragover',event=>{if(this.mapDrag&&!this.todoMoving)edgePan(event);},true);
-  map.addEventListener('dragover',event=>{const drag=this.mapDrag;if(!drag||this.todoMoving)return;const target=this.mapDropTarget(event,drag)||this.mapGhostTarget;if(!target)return;event.preventDefault();if(event.dataTransfer)event.dataTransfer.dropEffect='move';this.showMapGhost(target);});
-  map.addEventListener('dragenter',event=>{if(this.mapDrag&&!this.todoMoving&&(this.mapGhostTarget||this.mapDropTarget(event,this.mapDrag)))event.preventDefault();});
-  map.addEventListener('drop',async event=>{const drag=this.mapDrag;if(!drag||this.todoMoving)return;const target=this.mapGhostTarget||this.mapDropTarget(event,drag);if(!target)return;event.preventDefault();event.stopPropagation();
-   this.showMapGhost(target);const box=this.mapChildBox(target.parentItem),dragKey=drag.kind+':'+drag.key,keys=[];for(const child of [...box.children]){const k=this.mapItemKey(child);if(k==='ghost')keys.push(dragKey);else if(k&&k!==dragKey)keys.push(k);}if(!keys.includes(dragKey))keys.push(dragKey);
-   this.clearTodoDrag();try{await this.applyMapDrop(drag,target.parentRef,keys);}catch(error){report(error);}});
- }
- async applyMapDrop(drag,parent,keys){
-  const meta=this.mapMeta(),parentKey=parent.kind+':'+parent.key,prevOrder=meta.order[parentKey];meta.order[parentKey]=keys;
-  if(drag.kind==='note'){const note=(this.todoNotes||[]).find(n=>n.id===drag.key);if(!note)return;const before=note.parent;note.parent={kind:parent.kind,key:parent.key};try{await this.saveMapNotes();}catch(error){note.parent=before;meta.order[parentKey]=prevOrder;throw error;}this.todoSel={kind:'note',key:note.id};this.todoCollapsed?.delete(parentKey);this.todoCollapsed?.delete(parent.key);this.render();return;}
-  if(drag.kind==='category'){const cat=drag.key,natural=this.naturalDomain(cat);if(parent.key===natural)delete meta.categoryDomains[cat];else meta.categoryDomains[cat]=parent.key;await this.saveMapNotes();this.applyCustomDomains();this.todoSel={kind:'category',key:cat};this.render();return;}
-  const todo=drag.todo;if(!todo)return;
-  if(parent.kind==='note')meta.placements[todo.path]=parent.key;else if(parent.kind==='domain')meta.placements[todo.path]='domain:'+parent.key;else delete meta.placements[todo.path];
-  if(parent.kind==='category'&&parent.key!==todo.category){
-   const orderedPaths=(this.todos||[]).filter(t=>t.category===parent.key&&t.path!==todo.path).map(t=>t.path).concat(todo.path),oldKey='task:'+todo.path;
-   this.todoMoving=true;try{await this.saveMapNotes();const moved=await this.plugin.todos.move(todo,{category:parent.key,orderedPaths});const newPath=moved?.path||todo.path;if(newPath!==todo.path){meta.order[parentKey]=keys.map(k=>k===oldKey?'task:'+newPath:k);await this.saveMapNotes();}new Notice('卡片已移到「'+parent.key+'」');this.pendingRefresh=false;this.todoSel={kind:'task',key:newPath};await this.refresh();}finally{this.todoMoving=false;if(this.pendingRefresh)this.scheduleRefresh();}
-   return;
+
+  ignoreModifyPath(path, ms = 1500) {
+    if (!path) return;
+    if (!this.ignoredModifyPaths) this.ignoredModifyPaths = new Map();
+    this.ignoredModifyPaths.set(path, Date.now() + ms);
   }
-  await this.saveMapNotes();if(parent.kind!=='category')new Notice(parent.kind==='domain'?'已挂到这个领域下（待整理，文件还在原处）':'已挂到这个节点下（文件位置不变）');this.todoSel={kind:'task',key:todo.path};this.render();
- }
- installMapDragSource(node,payload){node.draggable=true;node.addEventListener('dragstart',event=>{if(this.todoMoving){event.preventDefault();return;}event.stopPropagation();this.draggedTodo=null;this.draggedMapNode=payload;this.mapDrag={...payload,el:node};node.classList.add('is-dragging');this.todoMap?.map?.classList.add('is-dragging-map');if(event.dataTransfer){event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',payload.key);}});node.addEventListener('dragend',()=>this.clearTodoDrag());}
- mapLabel(todo){return todo?.label?this.mapMeta().labels.find(l=>l.id===todo.label)||null:null;}
- mapAlias(key,fallback){return this.mapMeta().aliases[key]||fallback;}
- // 挂在文字节点下的任务卡：节点被删了就回到原分类。
- mapPlacement(todo){const v=this.mapMeta().placements[todo.path];if(!v)return null;if(v.startsWith('domain:')){const id=v.slice(7);return this.allDomains({withInbox:true}).some(d=>d.id===id)?{kind:'domain',key:id}:null;}return (this.todoNotes||[]).some(n=>n.id===v)?{kind:'note',key:v}:null;}
- mapPlacedNote(todo){const ref=this.mapPlacement(todo);return ref?.kind==='note'?ref.key:null;}
- mapPlacedUnder(kind,key){return (this.mapVisible||[]).filter(t=>{const ref=this.mapPlacement(t);return ref&&ref.kind===kind&&ref.key===key;});}
- // 按手动顺序排兄弟节点；没排过的保持原来的默认顺序（卡片按优先级，再到文字节点）。
- renderOrdered(parentKey,entries){const list=this.mapMeta().order[parentKey]||[],at=new Map(list.map((k,i)=>[k,i]));entries.map((e,i)=>[e,at.has(e.key)?at.get(e.key):list.length+i]).sort((a,b)=>a[1]-b[1]).forEach(([e])=>e.render());}
- async placeTodoUnderNote(todo,noteId,{render=true}={}){
-  const placements=this.mapMeta().placements;if(noteId)placements[todo.path]=noteId;else delete placements[todo.path];
-  await this.saveMapNotes();if(noteId)this.todoSel={kind:'task',key:todo.path};if(render){new Notice(noteId?'已挂到这个节点下（文件位置不变）':'已放回分类');this.render();}
- }
- // 新领域先作为「提议」存进 导图节点.json；文件夹和卡片由 Agent 按 Agent/任务包/待办整理.md 落实。
- async proposeDomain(){
-  if(!Array.isArray(this.todoNotes)){report(new Error('待办/导图节点.json 读取失败，先修好这个文件再新建领域。'));return;}
-  const meta=this.mapMeta(),palette=['#c9a227','#3f88c5','#d1495b','#2a9d8f','#8d6a9f','#e07a5f','#5c946e','#6c757d'],used=new Set(meta.domains.map(d=>d.color));
-  const id='d'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),domain={id,name:'新领域',prefixes:[],color:palette.find(c=>!used.has(c))||palette[meta.domains.length%palette.length],proposed:true};
-  meta.domains.push(domain);try{await this.saveMapNotes();}catch(error){meta.domains.pop();throw error;}
-  this.todoSel={kind:'domain',key:id};this.render();const node=this.findMapNode({kind:'domain',key:id});if(node){this.mapSelect(node);this.editMapAlias(node);}
- }
- async deleteProposedDomain(id){
-  const meta=this.mapMeta(),d=meta.domains.find(x=>x.id===id);if(!d)return;const notes=(this.todoNotes||[]).filter(n=>n.parent?.kind==='domain'&&n.parent.key===id);
-  if(!window.confirm(`删除提议的领域「${d.name}」${notes.length?`和它下面的 ${notes.length} 个节点`:''}？卡片文件不受影响。`))return;
-  const ids=new Set();for(const n of notes)for(const x of this.mapNoteDescendants(n.id))ids.add(x);for(const [path,nid] of Object.entries(meta.placements))if(ids.has(nid)||nid==='domain:'+id)delete meta.placements[path];
-  this.todoNotes=this.todoNotes.filter(n=>!ids.has(n.id));meta.domains=meta.domains.filter(x=>x!==d);await this.saveMapNotes();this.todoSel={kind:'root',key:'root'};this.render();
- }
- mapAliasTarget(node){const kind=node.dataset.kind;if(kind==='root')return {key:'root',name:'待办',label:node.querySelector('strong')};if(kind==='domain'){const d=this.allDomains().find(x=>x.id===node.dataset.domain);if(!d)return null;if(d.custom){const t=node.querySelector('.jv-mind-domain-toggle');return {key:'domain:'+d.id,name:d.name,label:t?.children?.[t.children.length-1]||t,custom:d};}const t=node.querySelector('.jv-mind-domain-toggle');return {key:'domain:'+d.id,name:d.name,label:t?.children?.[t.children.length-1]||t};}if(kind==='category')return {key:'category:'+node.dataset.category,name:node.dataset.category,label:node.querySelector('.jv-col-name')};return null;}
- editMapAlias(node){
-  const target=this.mapAliasTarget(node);if(!target?.label)return;if(!Array.isArray(this.todoNotes)){report(new Error('待办/导图节点.json 读取失败，先修好这个文件再改显示名。'));return;}
-  if(target.custom)return this.mapInput(target.label,target.custom.name,async text=>{const d=this.mapMeta().domains.find(x=>x.id===target.custom.id);if(!d||text===d.name)return;d.name=text.slice(0,30);await this.saveMapNotes();this.render();});
-  return this.mapInput(target.label,this.mapAlias(target.key,target.name),async text=>{const aliases=this.mapMeta().aliases;if(text===target.name)delete aliases[target.key];else aliases[target.key]=text;await this.saveMapNotes();this.render();});
- }
- async completeCategory(cat){
-  const open=(this.todos||[]).filter(t=>t.category===cat&&isOpen(t));if(!open.length){new Notice('这个分类没有未完成的卡片。');return;}
-  if(!window.confirm(`把「${cat}」里 ${open.length} 张未完成的卡片都标为完成？`))return;
-  this.todoMutating=true;let done=0;try{for(const t of open){await this.plugin.todos.setStatus(t,'done');t.status='done';done++;}}finally{this.todoMutating=false;this.pendingRefresh=false;}
-  new Notice(`已完成 ${done} 张卡片`);await this.refresh();
- }
- // 删除分类：直接在里面的卡片一起进回收站（先确认）；挂到别处的卡片保持原样，文件夹等「update todo」时清理。
- // 删除只改导图：分类从导图消失，里面没挂到别处的卡片进「待安置」；文件夹等 update todo 时由 Agent 处理。
- async deleteCategory(cat){
-  const meta=this.mapMeta();if(!meta.removedCategories.includes(cat))meta.removedCategories.push(cat);delete meta.categoryDomains[cat];
-  await this.saveMapNotes();const left=(this.todos||[]).filter(t=>t.category===cat&&isOpen(t)&&!this.mapPlacement(t)).length;
-  new Notice(left?`分类已从导图删除，${left} 张卡片放到了「待安置」`:'分类已从导图删除');this.todoSel=null;this.render();
- }
- async deleteDomain(id){
-  const meta=this.mapMeta(),d=meta.domains.find(x=>x.id===id);if(d?.proposed)return this.deleteProposedDomain(id);
-  if(!meta.removedDomains.includes(id))meta.removedDomains.push(id);for(const [cat,dom] of Object.entries(meta.categoryDomains))if(dom===id)delete meta.categoryDomains[cat];
-  for(const [path,v] of Object.entries(meta.placements))if(v==='domain:'+id)delete meta.placements[path];
-  await this.saveMapNotes();this.applyCustomDomains();new Notice('领域已从导图删除；没安排去处的卡片在「待安置」');this.todoSel=null;this.render();
- }
- async restoreRemoved(){const meta=this.mapMeta();meta.removedDomains=[];meta.removedCategories=[];await this.saveMapNotes();this.applyCustomDomains();new Notice('已恢复导图里删掉的领域和分类');this.render();}
- mapNodeMenu(node,event){
-  const menu=new Menu(),kind=node.dataset.kind;
-  menu.addItem(i=>i.setTitle('改显示名').setIcon('pencil').onClick(()=>this.editMapAlias(node)));
-  if(kind==='root'||kind==='domain')menu.addItem(i=>i.setTitle('新建领域（提议）').setIcon('plus').onClick(()=>this.proposeDomain().catch(report)));
-  if(kind==='domain'&&node.dataset.domain!=='inbox')menu.addItem(i=>i.setTitle('从导图删除这个领域').setIcon('trash-2').onClick(()=>this.deleteDomain(node.dataset.domain).catch(report)));
-  const meta=this.mapMeta();if(kind==='root'&&(meta.removedDomains.length||meta.removedCategories.length))menu.addItem(i=>i.setTitle(`恢复删掉的领域和分类（${meta.removedDomains.length+meta.removedCategories.length}）`).setIcon('rotate-ccw').onClick(()=>this.restoreRemoved().catch(report)));
-  if(kind==='category'){const cat=node.dataset.category,all=(this.todos||[]).filter(t=>t.category===cat),open=all.filter(isOpen).length;
-   menu.addSeparator();menu.addItem(i=>i.setTitle(`整组标为完成（${open} 张）`).setIcon('check-check').setDisabled?.(!open).onClick(()=>this.completeCategory(cat).catch(report)));
-   menu.addItem(i=>i.setTitle('从导图删除这个分类').setIcon('trash-2').onClick(()=>this.deleteCategory(cat).catch(report)));}
-  menu.showAtMouseEvent(event);
- }
- mapNoteMenu(note,event){
-  const menu=new Menu();menu.addItem(i=>i.setTitle('编辑文字').setIcon('pencil').onClick(()=>{const node=this.findMapNode({kind:'note',key:note.id});if(node){this.mapSelect(node);this.mapEdit();}}));
-  menu.addItem(i=>i.setTitle('转为任务卡片').setIcon('square-check').onClick(()=>this.convertMapNote(note)));menu.addSeparator();
-  menu.addItem(i=>i.setTitle('删除节点').setIcon('trash-2').onClick(()=>this.deleteMapNote(note).catch(report)));
-  if(event?.clientX!=null)menu.showAtMouseEvent(event);else{const r=this.findMapNode({kind:'note',key:note.id})?.getBoundingClientRect();menu.showAtPosition({x:r?.left||0,y:r?.bottom||0});}
- }
- todoMindDomain(parent,domain,groups,cols){
-  const key='domain:'+domain.id,collapsed=this.todoCollapsed.has(key),wrap=el(parent,'section','jv-mind-domain is-'+domain.id+(domain.custom?' is-custom':'')+(domain.proposed?' is-proposal':''));wrap.dataset.domain=domain.id;if(domain.color)wrap.style.setProperty('--jv-mind-color',domain.color);if(collapsed)wrap.classList.add('is-collapsed');const head=el(wrap,'header','jv-mind-domain-head');head.dataset.kind='domain';head.dataset.domain=domain.id;
-  const total=groups.reduce((sum,[,items])=>sum+items.length,0);let toggle,fold;
-  const flip=()=>{const next=!this.todoCollapsed.has(key);if(next)this.todoCollapsed.add(key);else this.todoCollapsed.delete(key);wrap.classList.toggle('is-collapsed',next);toggle.setAttribute('aria-expanded',String(!next));toggle.setAttribute('aria-label',(next?'展开':'折叠')+'领域 '+domain.name);fold.setAttribute('aria-label',(next?'展开':'折叠')+'领域 '+domain.name);const glyph=toggle.querySelector('.life-icon');if(glyph)setIcon(glyph,next?'chevron-right':'chevron-down');};
-  toggle=btn(head,this.mapAlias('domain:'+domain.id,domain.name),flip,'jv-mind-domain-toggle',collapsed?'chevron-right':'chevron-down');toggle.setAttribute('aria-expanded',String(!collapsed));toggle.setAttribute('aria-label',(collapsed?'展开':'折叠')+'领域 '+domain.name);el(head,'span','jv-mind-domain-count',domain.proposed?'提议':String(total));
-  fold=btn(head,'',flip,'jv-map-fold');fold.dataset.count=String(total);fold.setAttribute('aria-label',(collapsed?'展开':'折叠')+'领域 '+domain.name);
-  const categories=el(wrap,'div','jv-mind-categories');
-  this.renderOrdered('domain:'+domain.id,[...groups.map(([cat,items])=>({key:'category:'+cat,render:()=>this.todoMindColumn(categories,cat,items,cols)})),...(domain.inbox?this.mapInbox||[]:[]).map(todo=>({key:'task:'+todo.path,render:()=>{const card=this.todoCard(categories,todo,true);this.installTodoDrag(card,todo,cols);}})),...this.mapPlacedUnder('domain',domain.id).map(todo=>({key:'task:'+todo.path,render:()=>{const card=this.todoCard(categories,todo,true);card.classList.add('is-moved');card.title='待整理：说「update todo」时 Agent 会把这张卡移到这个领域';this.installTodoDrag(card,todo,cols);}})),...this.mapNotesUnder('domain',domain.id).map(note=>({key:'note:'+note.id,render:()=>this.renderMapNote(categories,note)}))]);
-  return wrap;
- }
- todoMindColumn(parent,cat,items,cols){
-  const col=el(parent,'section','jv-column jv-mind-column');col.dataset.category=cat;const collapsed=this.todoCollapsed.has(cat);if(collapsed)col.classList.add('is-collapsed');const hd=el(col,'header','jv-col-head');hd.dataset.kind='category';hd.dataset.category=cat;const toggle=btn(hd,'',()=>{const next=!this.todoCollapsed.has(cat);if(next)this.todoCollapsed.add(cat);else this.todoCollapsed.delete(cat);col.classList.toggle('is-collapsed',next);toggle.setAttribute('aria-expanded',String(!next));toggle.setAttribute('aria-label',(next?'展开':'折叠')+'分类 '+cat);const glyph=toggle.querySelector('.life-icon');if(glyph)setIcon(glyph,next?'chevron-right':'chevron-down');},'jv-col-toggle',collapsed?'chevron-right':'chevron-down');toggle.dataset.count=String(items.length);toggle.setAttribute('aria-expanded',String(!collapsed));toggle.setAttribute('aria-label',(collapsed?'展开':'折叠')+'分类 '+cat);const colName=el(hd,'span','jv-col-name',this.mapAlias('category:'+cat,cat));if(colName.textContent!==cat)colName.title=cat;el(hd,'span','jv-col-count',String(items.filter(t=>!this.mapPlacement(t)).length));btn(hd,'',()=>new TodoCreateModal(this,{category:cat}).open(),'jv-icon-btn','plus').setAttribute('aria-label','在 '+cat+' 新建');
-  this.installMapDragSource(hd,{kind:'category',key:cat});if(this.mapMeta().categoryDomains[cat]){col.classList.add('is-moved');hd.title='待整理：说「update todo」时 Agent 会把文件夹移到这个领域';}
-  const cards=el(col,'div','jv-cards');if(!items.length)el(cards,'p','jv-muted','拖入卡片，或点击 + 新建。');
-  this.renderOrdered('category:'+cat,[...items.filter(item=>!this.mapPlacement(item)).map(item=>({key:'task:'+item.path,render:()=>{const card=this.todoCard(cards,item,true);this.installTodoDrag(card,item,cols);}})),...this.mapNotesUnder('category',cat).map(note=>({key:'note:'+note.id,render:()=>this.renderMapNote(cards,note)}))]);
- }
- installBoardScroll(cols){
-  cols.addEventListener('wheel',event=>{
-   if(cols.classList.contains('jv-task-tree')||event.ctrlKey||event.metaKey||Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
-   const inner=event.target.closest?.('.jv-cards');const dy=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?cols.clientWidth:1);
-   if(!event.shiftKey&&inner&&inner.scrollHeight>inner.clientHeight+1&&((dy>0&&inner.scrollTop+inner.clientHeight<inner.scrollHeight-1)||(dy<0&&inner.scrollTop>0)))return;
-   const before=cols.scrollLeft;cols.scrollLeft+=dy;if(cols.scrollLeft!==before)event.preventDefault();
-  },{passive:false});
-  cols.addEventListener('keydown',event=>{if(event.target!==cols)return;if(event.key==='ArrowRight'||event.key==='ArrowLeft'){event.preventDefault();cols.scrollLeft+=(event.key==='ArrowRight'?1:-1)*310;}});
- }
- clearTodoDrag(){this.todoMap?.map?.classList.remove('is-dragging-map');this.draggedTodo=null;this.draggedMapNode=null;this.mapDrag=null;this.mapGhost?.remove();this.mapGhost=null;this.mapGhostTarget=null;this.dragPlaceholder?.remove();this.dragPlaceholder=null;for(const node of this.contentEl.querySelectorAll('.is-dragging'))node.classList.remove('is-dragging');for(const node of this.contentEl.querySelectorAll('.is-drop-target'))node.classList.remove('is-drop-target');if(this.pendingRefresh&&!this.todoMoving)this.scheduleRefresh();}
- installTodoDrag(card,todo,cols){
-  card.draggable=true;card.addEventListener('dragstart',event=>{if(this.todoMoving){event.preventDefault();return;}event.stopPropagation();this.draggedTodo=todo;this.draggedMapNode=null;this.mapDrag={kind:'task',key:todo.path,todo,el:card};card.classList.add('is-dragging');this.todoMap?.map?.classList.add('is-dragging-map');if(event.dataTransfer){event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',todo.path);}});
-  card.addEventListener('dragend',()=>this.clearTodoDrag());
- }
- timeline(body){
-  body.classList.add('jv-board-page');const h=el(body,'header','jv-board-head'),title=el(h,'div','');el(title,'div','jv-kicker','按截止日期安排');el(title,'h1','jv-greet','时间轴');el(title,'p','jv-brief','按卡片填写的截止日期排列；没有日期的待办单独列出。');const actions=el(h,'div','jv-actions');this.todoViewSwitch(actions,'timeline');btn(actions,'新建待办',()=>new TodoCreateModal(this).open(),'jv-btn is-primary','plus');
-  let target;this.todoFilters(body,()=>draw());target=el(body,'div','life-timeline');
-  const draw=()=>{
-   target.empty();const list=this.filteredTodos(),dated=list.filter(t=>t.due).sort((a,b)=>a.due.localeCompare(b.due)||a.title.localeCompare(b.title,'zh-CN')),undated=list.filter(t=>!t.due);
-   const status=el(target,'p','life-status',`${dated.length} 项有截止日期 · ${undated.length} 项未设日期`);status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-   if(!list.length){el(target,'p','life-empty','没有符合条件的待办。');return;}
-   let month='',day='',monthEl,events;
-   for(const todo of dated){const nextMonth=todo.due.slice(0,7);if(month!==nextMonth){month=nextMonth;monthEl=el(target,'section','life-timeline-month');el(monthEl,'h2','life-timeline-month-title',`${month.slice(0,4)} 年 ${Number(month.slice(5))} 月`);}
-    if(day!==todo.due){day=todo.due;const row=el(monthEl,'div','life-timeline-day '+dueTone(day));const date=el(row,'div','life-timeline-date');el(date,'strong','',day.slice(5));el(date,'span','',dueLabel(day));events=el(row,'div','life-timeline-events');}
-    const item=btn(events,'',()=>new TodoDetailModal(this,todo).open(),'life-timeline-event '+dueTone(todo.due));item.dataset.todoPath=todo.path;el(item,'span','life-timeline-event-title',todo.title);el(item,'span','life-timeline-event-meta',`${todo.category} · ${STATUS_LABEL[todo.status]}`);
-   }
-   if(undated.length)this.undatedBuckets(target,undated);
-  };draw();
- }
- // 未设日期分四组：拖卡片换组；待分类的卡片下方有快捷按钮，点一下就分好。
- undatedBuckets(target,undated){
-  const section=el(target,'details','life-timeline-undated');section.open=this.undatedOpen!==false;section.addEventListener('toggle',()=>{this.undatedOpen=section.open;});el(section,'summary','',`未设日期 · ${undated.length} 项`);
-  const grid=el(section,'div','life-bucket-grid'),clear=()=>{for(const g of grid.querySelectorAll('.life-bucket'))g.classList.remove('is-drop');};
-  for(const bucket of BUCKETS){
-   const items=sortByPriority(undated.filter(t=>(t.bucket||'')===bucket.id)),group=el(grid,'section','life-bucket'+(bucket.id?' is-'+bucket.id:' is-unsorted'));group.dataset.bucket=bucket.id;
-   const head=el(group,'header','life-bucket-head');el(head,'strong','',bucket.label);el(head,'span','life-bucket-count',String(items.length));el(group,'p','life-bucket-hint',bucket.hint);
-   const list=el(group,'div','life-timeline-events life-bucket-list');
-   for(const todo of items){
-    const wrap=el(list,'div','life-bucket-item'),item=btn(wrap,'',()=>new TodoDetailModal(this,todo).open(),'life-timeline-event');item.dataset.todoPath=todo.path;item.draggable=true;el(item,'span','life-timeline-event-title',todo.title);el(item,'span','life-timeline-event-meta',todo.category);
-    item.addEventListener('dragstart',event=>{this.draggedBucketTodo=todo;event.dataTransfer?.setData?.('text/plain',todo.path);item.classList.add('is-dragging');});
-    item.addEventListener('dragend',()=>{this.draggedBucketTodo=null;item.classList.remove('is-dragging');clear();});
-    if(!bucket.id){const quick=el(wrap,'div','life-bucket-quick');for(const choice of BUCKETS.filter(b=>b.id)){const b=btn(quick,choice.label,()=>this.changeTodoBucket(todo,choice.id),'life-chip');b.title=choice.hint;}}
-   }
-   if(!items.length)el(list,'p','life-bucket-empty','把卡片拖到这里');
-   group.addEventListener('dragover',event=>{if(!this.draggedBucketTodo)return;event.preventDefault();clear();group.classList.add('is-drop');});
-   group.addEventListener('dragleave',event=>{if(!group.contains(event.relatedTarget))group.classList.remove('is-drop');});
-   group.addEventListener('drop',async event=>{const todo=this.draggedBucketTodo;if(!todo)return;event.preventDefault();this.draggedBucketTodo=null;clear();if((todo.bucket||'')===bucket.id)return;try{await this.changeTodoBucket(todo,bucket.id);}catch(error){report(error);}});
+
+  isIgnoredModifyPath(path) {
+    if (!path) return false;
+    if (this.ignoredModifyPaths?.has(path)) {
+      const until = this.ignoredModifyPaths.get(path);
+      this.ignoredModifyPaths.delete(path);
+      if (Date.now() <= until) return true;
+    }
+    if (path === this.ignoredTodoModifyPath) { this.ignoredTodoModifyPath = null; clearTimeout(this.todoModifyIgnoreTimer); return true; }
+    if (path === this.ignoredResourceModifyPath) { this.ignoredResourceModifyPath = null; clearTimeout(this.resourceModifyIgnoreTimer); return true; }
+    if (path === this.ignoredIdeaModifyPath) { this.ignoredIdeaModifyPath = null; clearTimeout(this.ideaModifyIgnoreTimer); return true; }
+    return false;
   }
- }
- // 重要 × 紧急：横轴由截止日期算出，纵轴是手动拖的重要性。
- matrix(body){
-  body.classList.add('jv-board-page','is-matrix-page');body.closest?.('.life-main')?.classList.add('is-fixed');if(!body.dataset.wheelLock){body.dataset.wheelLock='1';body.addEventListener('wheel',event=>{if(!event.target.closest?.('input,textarea,select'))event.preventDefault();},{passive:false});}const h=el(body,'header','jv-board-head'),title=el(h,'div','');el(title,'div','jv-kicker','重要 × 紧急');el(title,'h1','jv-greet','四象限');el(title,'p','jv-brief','横轴按截止日期：越靠右越紧急，两周内到期就在右半边；没有 DDL 或很远的在左边。拖动圆点可以随意摆位置（左右的位置单独保存，不改 DDL），点一下打开卡片。');const actions=el(h,'div','jv-actions');this.todoViewSwitch(actions,'matrix');btn(actions,'新建待办',()=>new TodoCreateModal(this).open(),'jv-btn is-primary','plus');
-  let target;this.todoFilters(body,()=>draw());target=el(body,'div','life-matrix-wrap');
-  const draw=()=>{
-   target.empty();const list=sortByPriority(this.filteredTodos());
-   const status=el(target,'p','life-status',`${list.length} 张卡片 · 越靠右上越优先`);status.setAttribute('role','status');
-   if(!list.length){el(target,'p','life-empty','没有符合条件的待办。');return;}
-   const legend=el(target,'div','life-matrix-legend');
-   const frame=el(target,'div','life-matrix-frame'),yAxis=el(frame,'div','life-matrix-yaxis');el(yAxis,'span','','重要');el(yAxis,'span','','不重要');
-   const plane=el(frame,'div','life-matrix');for(const [cls,label] of [['is-tl','重要 · 不紧急'],['is-tr','重要 · 紧急'],['is-bl','不重要 · 不紧急'],['is-br','不重要 · 紧急']])el(plane,'div','life-matrix-label '+cls,label);
-   const xAxis=el(frame,'div','life-matrix-xaxis');el(xAxis,'span','','没有 DDL · 很远');el(xAxis,'span','','两周');el(xAxis,'span','','今天 · 逾期');
-   const seen=new Map();
-   for(const todo of list){
-    const x=urgencyOf(todo,todayISO()),y=importanceOf(todo),key=Math.round(x*50)+':'+Math.round(y/2),n=seen.get(key)||0;seen.set(key,n+1);
-    const label=this.mapLabel(todo),dot=el(plane,'button','life-matrix-dot '+dueTone(todo.due)+(isOpen(todo)?'':' is-closed'));dot.dataset.label=label?.id||'';if(label)dot.style.setProperty('--dot-color',label.color);dot.type='button';dot.dataset.todoPath=todo.path;dot.dataset.title=todo.title;
-    el(dot,'span','life-sr-only',`${todo.title}，${todo.due?'截止 '+todo.due:'没有截止日期'}，重要性 ${y}。方向键调整位置。`);if(todo.urgency!=null)dot.classList.add('is-manual');
-    const [dx,dy]=clusterOffset(n),sx=x>0.9?-1:1;dot.style.left=`calc(${(x*100).toFixed(2)}% + ${sx*dx}px)`;dot.style.bottom=dy?`calc(${y}% + ${dy}px)`:`${y}%`;
-    this.matrixDot(dot,plane,todo,y);this.matrixHover(dot,plane,todo);
-   }
-   const layout=()=>this.layoutMatrixLabels(plane);if(typeof requestAnimationFrame==='function')requestAnimationFrame(layout);else layout();
-   if(typeof ResizeObserver!=='undefined'){let frame=0;const ro=new ResizeObserver(()=>{if(frame)return;frame=requestAnimationFrame(()=>{frame=0;layout();});});this.trackMapObserver(ro);ro.observe(plane);}
-   this.matrixLegend(legend,plane,list,()=>draw());
-  };draw();
- }
- // 名称标签：按优先级依次放，候选位置是右、左、上、下和四个斜角；不能盖住任何圆点或已放的标签，放不下就不显示。
- layoutMatrixLabels(plane){
-  for(const old of plane.querySelectorAll('.life-matrix-name'))old.remove();
-  const P=plane.getBoundingClientRect();if(!P.width||!P.height)return;
-  const dots=[...plane.querySelectorAll('.life-matrix-dot')],pad=3,gap=6;
-  // 先一次性读完所有圆点位置，再一次性插入所有名称、一次性量尺寸：整个过程只触发两次布局。
-  const boxes=dots.map(d=>{const r=d.getBoundingClientRect();return {l:r.left-P.left-pad,t:r.top-P.top-pad,r:r.right-P.left+pad,b:r.bottom-P.top+pad};});
-  const labels=dots.map(dot=>{const label=el(plane,'span','life-matrix-name',dot.dataset.title||'');label.style.left='0px';label.style.top='0px';label.style.visibility='hidden';return label;});
-  const sizes=labels.map(label=>[label.offsetWidth||label.getBoundingClientRect().width,label.offsetHeight||label.getBoundingClientRect().height]);
-  const placed=[],hit=(a,b)=>a.l<b.r&&a.r>b.l&&a.t<b.b&&a.b>b.t,inside=a=>a.l>=2&&a.t>=2&&a.r<=P.width-2&&a.b<=P.height-2;
-  dots.forEach((dot,i)=>{
-   const D=boxes[i],cx=(D.l+D.r)/2,cy=(D.t+D.b)/2,label=labels[i],[w,h]=sizes[i];if(!w||!h){label.remove();return;}
-   const spots=[[D.r+gap-pad,cy-h/2],[D.l-gap+pad-w,cy-h/2],[cx-w/2,D.t-gap+pad-h],[cx-w/2,D.b+gap-pad],[D.r+gap-pad,D.t-h+pad],[D.r+gap-pad,D.b-pad],[D.l-gap+pad-w,D.t-h+pad],[D.l-gap+pad-w,D.b-pad]];
-   const spot=spots.map(([x,y])=>({l:x,t:y,r:x+w,b:y+h})).find(a=>inside(a)&&!boxes.some(b=>hit(a,b))&&!placed.some(b=>hit(a,b)));
-   if(!spot){label.remove();return;}placed.push(spot);label.style.left=spot.l+'px';label.style.top=spot.t+'px';label.style.visibility='';label.dataset.todoPath=dot.dataset.todoPath;
-  });
- }
- // 悬停卡片：名称 + 描述 + 分类/截止/重要性，一张卡显示，避开边缘。
- matrixHover(dot,plane,todo){
-  const show=()=>{if(dot.classList.contains('is-dragging'))return;let card=plane.querySelector('.life-matrix-card');if(!card)card=el(plane,'div','life-matrix-card');card.empty();
-   el(card,'strong','life-matrix-card-title',todo.title);const summary=(todo.summary||'').trim();if(summary)el(card,'p','life-matrix-card-sum',summary.length>140?summary.slice(0,140)+'…':summary);
-   el(card,'span','life-matrix-card-meta',`${todo.category} · ${todo.due?`截止 ${todo.due}（${dueLabel(todo.due)}）`:'没有截止日期'} · 重要性 ${importanceOf(todo)}`);
-   card.hidden=false;const P=plane.getBoundingClientRect(),R=dot.getBoundingClientRect(),w=card.offsetWidth,h=card.offsetHeight,cx=R.left-P.left+R.width/2,top=R.top-P.top,bottom=R.bottom-P.top;
-   let x=Math.max(6,Math.min(P.width-w-6,cx-w/2)),y=top-h-10;if(y<6)y=bottom+10;card.style.left=x+'px';card.style.top=y+'px';};
-  const hide=()=>{const card=plane.querySelector('.life-matrix-card');if(card)card.hidden=true;};
-  dot.addEventListener('pointerenter',show);dot.addEventListener('focus',show);dot.addEventListener('pointerleave',hide);dot.addEventListener('blur',hide);dot.addEventListener('pointerdown',hide);
- }
- // 拖动只改 transform（不触发整页重排），每帧最多更新一次；松手才写入。横向存成 urgency，不改 DDL。
- // 图注：每个颜色代表什么。色块点开改颜色，双击名字改名，× 删除；悬停高亮对应的点。
- matrixLegend(legend,plane,list,redraw){
-  legend.empty();const meta=this.mapMeta(),count=id=>list.filter(t=>(this.mapLabel(t)?.id||'')===id).length;
-  const focus=id=>{plane.classList.toggle('is-focusing',id!==null);for(const d of plane.querySelectorAll('.life-matrix-dot'))d.classList.toggle('is-focus',id!==null&&d.dataset.label===id);};
-  const chip=(id,name,color)=>{const c=el(legend,'div','life-legend-chip');c.dataset.label=id;c.addEventListener('mouseenter',()=>focus(id));c.addEventListener('mouseleave',()=>focus(null));const sw=el(c,'span','life-legend-swatch');sw.style.setProperty('--dot-color',color);return {c,sw};};
-  const save=async()=>{try{await this.saveMapNotes();}catch(error){report(error);}};
-  const none=chip('','未设标签','var(--life-olive)');el(none.c,'span','life-legend-name','未设标签');el(none.c,'span','life-legend-count',String(count('')));
-  for(const label of meta.labels){
-   const {c,sw}=chip(label.id,label.name,label.color),input=el(sw,'input','life-legend-color');input.type='color';input.value=label.color;input.setAttribute('aria-label','改「'+label.name+'」的颜色');
-   input.addEventListener('input',()=>{sw.style.setProperty('--dot-color',input.value);for(const d of plane.querySelectorAll('.life-matrix-dot'))if(d.dataset.label===label.id)d.style.setProperty('--dot-color',input.value);});
-   input.addEventListener('change',async()=>{label.color=input.value.toLowerCase();await save();});
-   const name=el(c,'span','life-legend-name',label.name);name.title='双击改名';name.tabIndex=0;
-   const rename=()=>{const field=el(c,'input','life-legend-input');field.type='text';field.value=label.name;field.maxLength=30;c.insertBefore(field,name);name.remove();field.focus?.();field.select?.();let done=false;
-    const finish=async ok=>{if(done)return;done=true;const text=field.value.replace(/\s+/g,' ').trim();if(ok&&text&&text!==label.name){label.name=text;await save();}redraw();};
-    field.addEventListener('keydown',e=>{e.stopPropagation();if(e.isComposing||e.keyCode===229)return;if(e.key==='Enter'){e.preventDefault();finish(true);}else if(e.key==='Escape'){e.preventDefault();finish(false);}});field.addEventListener('blur',()=>finish(true));};
-   name.addEventListener('dblclick',rename);name.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key==='F2'){e.preventDefault();rename();}});
-   el(c,'span','life-legend-count',String(count(label.id)));
-   const del=btn(c,'×',async()=>{const used=(this.todos||[]).filter(t=>t.label===label.id).length;if(used&&!window.confirm(`删除标签「${label.name}」？${used} 张卡片会变回未设标签。`))return;meta.labels=meta.labels.filter(l=>l!==label);await save();redraw();},'life-legend-remove');del.setAttribute('aria-label','删除标签 '+label.name);
+
+  markStale(routeKey) {
+    if (!routeKey) return;
+    if (!this.staleRoutes) this.staleRoutes = new Set();
+    this.staleRoutes.add(routeKey);
   }
-  if(meta.labels.length<24)btn(legend,'新标签',async()=>{const palette=['#d9534f','#f0a33a','#4c9bff','#7b61c9','#2bae8f','#e26aa8','#8a6d3b','#5b6b7a'],used=new Set(meta.labels.map(l=>l.color));const color=palette.find(p=>!used.has(p))||palette[meta.labels.length%palette.length];
-   const id='l'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);meta.labels.push({id,name:'新标签',color});try{await this.saveMapNotes();}catch(error){meta.labels.pop();report(error);return;}redraw();const fresh=[...this.contentEl.querySelectorAll('.life-legend-chip')].find(n=>n.dataset.label===id)?.querySelector('.life-legend-name');fresh?.dispatchEvent?.(new MouseEvent('dblclick'));},'life-legend-add','plus');
-  if(plane.querySelector('.is-overdue'))el(legend,'span','life-legend-note','红圈 = 已逾期');
- }
- labelMenu(todo,event){
-  const menu=new Menu(),labels=this.mapMeta().labels;
-  for(const label of labels)menu.addItem(i=>i.setTitle(label.name).setChecked?.(todo.label===label.id).onClick(()=>this.changeTodoLabel(todo,label.id).catch(report)));
-  if(labels.length)menu.addSeparator();menu.addItem(i=>i.setTitle(labels.length?'清除标签':'先在图注里点「新标签」').setDisabled?.(!labels.length||!todo.label).onClick(()=>this.changeTodoLabel(todo,'').catch(report)));
-  menu.showAtMouseEvent(event);
- }
- matrixDot(dot,plane,todo,initial){
-  dot.addEventListener('contextmenu',event=>{event.preventDefault();this.labelMenu(todo,event);});
-  const initialX=Math.round(urgencyOf(todo,todayISO())*100);let start=null,moved=false,value=initial,xValue=initialX,frame=0,last={x:0,y:0};
-  const paint=()=>{frame=0;if(!start)return;const dx=Math.max(-start.left,Math.min(start.width-start.left,last.x-start.x)),dy=Math.max(start.base-start.height,Math.min(start.base,last.y-start.y));
-   value=Math.round(Math.max(0,Math.min(100,(start.base-dy)/start.height*100)));xValue=Math.round(Math.max(0,Math.min(100,(start.left+dx)/start.width*100)));
-   dot.style.transform=`translate(${dx}px, ${dy}px)`;};
-  const reset=()=>{start=null;if(frame)cancelAnimationFrame?.(frame);frame=0;dot.classList.remove('is-dragging');plane.classList.remove('is-dragging-dot');dot.style.transform='';};
-  dot.addEventListener('pointerdown',event=>{if(event.button)return;const rect=plane.getBoundingClientRect(),height=rect.height||1,width=rect.width||1;start={x:event.clientX,y:event.clientY,height,width,base:initial/100*height,left:initialX/100*width};last={x:event.clientX,y:event.clientY};moved=false;dot.setPointerCapture?.(event.pointerId);});
-  dot.addEventListener('pointermove',event=>{if(!start)return;last={x:event.clientX,y:event.clientY};if(!moved&&Math.hypot(last.x-start.x,last.y-start.y)<4)return;if(!moved){moved=true;dot.classList.add('is-dragging');plane.classList.add('is-dragging-dot');}if(typeof requestAnimationFrame==='function'){if(!frame)frame=requestAnimationFrame(paint);}else paint();});
-  dot.addEventListener('pointerup',async()=>{if(!start)return;if(frame){cancelAnimationFrame?.(frame);paint();}const dragged=moved;reset();if(!dragged){new TodoDetailModal(this,todo).open();return;}
-   const change={};if(value!==initial)change.importance=value;if(xValue!==initialX)change.urgency=xValue;if(!Object.keys(change).length)return;try{await this.changeTodoMatrix(todo,change);}catch(error){report(error);}});
-  dot.addEventListener('pointercancel',reset);
-  dot.addEventListener('click',event=>{if(event.detail===0)new TodoDetailModal(this,todo).open();});
-  dot.addEventListener('keydown',event=>{const k=event.key,step={ArrowUp:['importance',5],ArrowDown:['importance',-5],ArrowRight:['urgency',5],ArrowLeft:['urgency',-5]}[k];if(!step)return;event.preventDefault();this.changeTodoMatrix(todo,{[step[0]]:(step[0]==='importance'?initial:initialX)+step[1]}).catch(report);});
- }
- feedComposer(parent,kind,compact=false){const key='compose:'+kind;const form=el(parent,'form','life-feed-composer'+(compact?' is-compact':''));const label=el(form,'label','life-compose-label',kind==='scratch'?'随便写点什么':'此刻，想记住哪句话？');const text=el(label,'textarea','life-compose-input');text.rows=compact?5:6;text.placeholder=kind==='scratch'?'灵感、零散感想、链接、临时草稿…\n不用起标题，也不用先整理。':'写下这句话，也可以补上作者、出处或自己的感想。';text.setAttribute('aria-label',kind==='scratch'?'随手记内容':'箴言内容');text.required=true;text.value=this.plugin.getDraft(key)||'';text.disabled=!!this.feedSaving[kind];const status=el(form,'div','life-status',text.value?'已恢复上次草稿':'支持多行与 Markdown · Ctrl / ⌘ + Enter 保存');text.addEventListener('input',()=>{this.plugin.setDraft(key,text.value);status.textContent='草稿自动暂存；点保存后进入时间流';});text.addEventListener('blur',()=>this.plugin.saveState().catch(report));const error=el(form,'div','life-form-error');error.setAttribute('role','alert');const actions=el(form,'div','life-compose-actions');el(actions,'span','life-status','发布时自动记录具体时间');const save=el(actions,'button','life-btn is-primary',kind==='scratch'?'保存随手记':'记下这句话');save.type='submit';save.disabled=!!this.feedSaving[kind];form.addEventListener('submit',async e=>{e.preventDefault();if(this.feedSaving[kind])return;const content=text.value;this.feedSaving[kind]=true;save.disabled=true;text.disabled=true;error.textContent='';let entry;try{entry=await this.plugin.data.createEntry(kind,content);}catch(err){error.textContent=err.message;this.feedSaving[kind]=false;save.disabled=false;text.disabled=false;return;}this.feedSaving[kind]=false;if(this.plugin.getDraft(key)===content)this.plugin.setDraft(key,null);try{await this.plugin.saveState();}catch(err){report(err);}new Notice((kind==='scratch'?'随手记':'箴言')+'已保存 · '+fullTime(entry.created));if(this.contentEl.isConnected)await this.refresh();});text.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();form.requestSubmit();}});return form;}
- feed(body,kind){const cfg=FEEDS[kind];this.heading(body,cfg.title,cfg.sub);this.feedComposer(body,kind);const tools=el(body,'div','life-toolbar');const search=el(tools,'input','life-search');search.type='search';search.placeholder='搜索全部'+cfg.title+'的内容…';search.setAttribute('aria-label','搜索全部'+cfg.title);search.value=this.query;const target=el(body,'div','life-feed-results');const loading=el(target,'p','life-loading','正在加载记录…');const generation=this.feedGeneration;let entries=null;search.addEventListener('input',()=>{this.query=search.value;if(entries)this.feedResults(target,entries,kind);});this.plugin.data.listEntries(kind,{onscan:p=>{if(loading.isConnected)loading.textContent='读取记录 '+p.done+'/'+p.total+' · '+Math.round(p.percent)+'% · '+Math.round(p.elapsedMs/1000)+' 秒';}}).then(result=>{if(generation!==this.feedGeneration||!target.isConnected)return;entries=result;this.feedResults(target,entries,kind);}).catch(err=>{if(target.isConnected){target.empty();el(target,'p','life-error',err.message);btn(target,'重试',()=>this.refresh());}});}
- feedResults(target,entries,kind){if(target._lifeComponent){target._lifeComponent.unload();this.renderComponent.removeChild(target._lifeComponent);}target._lifeComponent=new Component();this.renderComponent.addChild(target._lifeComponent);const component=target._lifeComponent;target.empty();const q=this.query.trim().toLowerCase();const list=q?entries.filter(e=>(e.body+' '+fullTime(e.created)).toLowerCase().includes(q)):entries;el(target,'p','life-status',q?'全部历史中匹配 '+list.length+' 条':'共 '+entries.length+' 条 · 按首次记录时间，从新到旧');if(!list.length){el(target,'div','life-empty',q?'没有匹配的记录。':'这里可以很随意。第一条，从上面开始。');return;}if(q){this.entryPages(target,list,kind,component);return;}const threshold=Date.now()-7*24*3600*1000;const recent=list.filter(e=>!e.invalidTimestamp&&e.created&&Date.parse(e.created)>=threshold).slice(0,10);const selected=new Set(recent.map(e=>e.path));const older=list.filter(e=>!selected.has(e.path));if(recent.length){this.section(target,'最近七天');for(const e of recent)this.entryCard(target,e,kind,component);}else el(target,'p','life-status','最近七天没有新记录；以前的内容都在下方。');if(older.length){const history=el(target,'details','life-history');el(history,'summary','','更早的记录 · '+older.length+' 条（展开浏览全部）');const items=el(history,'div','life-history-body');let loaded=false;const load=()=>{if(history.open&&!loaded){loaded=true;this.entryPages(items,older,kind,component);}};history.addEventListener('toggle',()=>{this.historyOpen[kind]=history.open;load();});history.open=!!this.historyOpen[kind];load();}}
- entryPages(parent,entries,kind,component){let shown=0;const cards=el(parent,'div','life-entry-list');const controls=el(parent,'div','life-entry-pagination');const next=()=>{const end=Math.min(shown+20,entries.length);for(let i=shown;i<end;i++)this.entryCard(cards,entries[i],kind,component);shown=end;controls.empty();if(shown<entries.length)btn(controls,'继续翻阅 · 剩余 '+(entries.length-shown)+' 条',next,'life-btn is-quiet');else el(controls,'p','life-status','已显示全部 '+entries.length+' 条');};next();}
- previewCard(parent,className,path,kind){
-  const frame=el(parent,'div','life-preview-frame'),card=el(frame,'article',className+' life-preview-card');
-  card.tabIndex=0;card.title='双击阅读全文';card.setAttribute('aria-label','双击或按 Enter 阅读全文');
-  const read=()=>this.readFile(path,kind);
-  card.addEventListener('dblclick',event=>{if(event.target.closest?.('button, a, input, textarea, select, summary'))return;event.preventDefault();Promise.resolve().then(read).catch(report);});
-  card.addEventListener('keydown',event=>{if(event.target===card&&event.key==='Enter'){event.preventDefault();Promise.resolve().then(read).catch(report);}});
-  return card;
- }
- entryCard(parent,entry,kind,component){const card=this.previewCard(parent,'life-entry',entry.path,kind);const header=el(card,'header','life-entry-header');const stamp=el(header,'div','life-entry-stamp');icon(stamp,FEEDS[kind].icon);const time=el(stamp,'time','',fullTime(entry.created));if(entry.created)time.dateTime=entry.created;if(entry.updated&&entry.updated!==entry.created)el(stamp,'span','life-entry-edited','修改于 '+fullTime(entry.updated));const actions=el(header,'div','life-entry-actions');btn(actions,this.plugin.getDraft('edit:'+entry.path)?'继续编辑':'编辑',()=>new EntryEditModal(this,entry).open(),'life-btn is-quiet is-small','pencil');btn(actions,'原文',()=>this.openFile(entry.path),'life-btn is-quiet is-small','external-link');const content=el(card,'div','life-entry-content markdown-rendered');MarkdownRenderer.render(this.app,entry.body,content,entry.path,component).catch(report);content.addEventListener('click',e=>{const a=e.target.closest?.('a.internal-link');if(a){e.preventDefault();e.stopPropagation();this.app.workspace.openLinkText(a.getAttribute('data-href')||a.getAttribute('href'),entry.path,'tab').catch(report);}},true);}
 
+  classifyVaultPath(path) {
+    if (typeof path !== 'string' || !path) return [];
+    if (path === '待办/导图节点.json') return ['todoNotes'];
+    if (path.startsWith('待办/') || path.startsWith('SnC/待办/')) return ['todos'];
+    if (RESOURCE_MAP_PATH && path === RESOURCE_MAP_PATH) return ['resources'];
+    if (path.startsWith('4-Resources/手册/') || path.startsWith('2-Areas/设备与算力/')) return ['resources', 'snap'];
+    if (IDEA_ROOT && (path === IDEA_MAP_PATH || path.startsWith(IDEA_ROOT + '/'))) return ['ideas'];
+    return ['snap'];
+  }
 
+  persistCollapsed(kind) {
+    const settings = this.plugin?.settings;
+    if (kind === 'todo' && this.todoCollapsed) {
+      const arr = [...this.todoCollapsed];
+      if (settings) settings.todoCollapsed = arr;
+      if (this.plugin?.todos) this.mapMeta().collapsed = arr;
+      this.scheduleVaultMapSave('todo');
+      return;
+    }
+    if (kind === 'resource' && this.resourceCollapsed) {
+      const arr = [...this.resourceCollapsed];
+      if (settings) settings.resourceCollapsed = arr;
+      if (this.resourceMap && !this.resourceMap._error) this.resourceMap.collapsed = arr;
+      this.scheduleVaultMapSave('resource');
+      return;
+    }
+    if (kind === 'idea' && this.ideaCollapsed) {
+      const arr = [...this.ideaCollapsed];
+      if (settings) settings.ideaCollapsed = arr;
+      if (this.ideaState && !this.ideaState._error) this.ideaState.collapsed = arr;
+      this.scheduleVaultMapSave('idea');
+      return;
+    }
+    if (kind === 'sidebar' && settings) {
+      settings.sidebarCollapsed = Boolean(this.sidebarCollapsed);
+      if (typeof this.plugin.scheduleSaveState === 'function') this.plugin.scheduleSaveState();
+      else this.plugin.saveState?.().catch?.(report);
+    }
+  }
 
- collectionFeed(body){
-  this.heading(body,'信息收集','遇到值得留住的文章、网页，先收进来，日后慢慢看。');
-  collectionForm(this,body,null,async()=>{await this.refresh();});
-  const tools=el(body,'div','life-toolbar');const search=el(tools,'input','life-search');search.type='search';search.placeholder='搜索全部标题、链接、标签、摘录与备注…';search.setAttribute('aria-label','搜索全部信息收集');search.value=this.query;
-  const target=el(body,'div','life-collect-results'),generation=this.feedGeneration;const loading=el(target,'p','life-status','正在加载收集…');let records;
-  const draw=()=>{if(records)this.collectionResults(target,records);};search.addEventListener('input',()=>{this.query=search.value;draw();});
-  this.plugin.collections.list({onscan:p=>{if(loading.isConnected)loading.textContent='读取收集 '+p.done+'/'+p.total+' · '+p.percent+'% · '+Math.round(p.elapsedMs/1000)+' 秒';}}).then(result=>{if(generation!==this.feedGeneration||!target.isConnected)return;records=result;this.collectionRecords=result;draw();}).catch(err=>{if(target.isConnected){target.empty();el(target,'p','life-error',err.message);btn(target,'重试',()=>this.refresh(),'life-btn is-quiet');}});
- }
- collectionResults(target,records){
-  target.empty();const failed=records.filter(e=>e.error),valid=records.filter(e=>!e.error);const terms=this.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  const matches=valid.filter(e=>terms.every(t=>[e.title,e.url,e.notes,...e.tags].join(' ').toLocaleLowerCase().includes(t)));
-  el(target,'p','life-status',terms.length?'全部历史中匹配 '+matches.length+' 条':'共 '+valid.length+' 条 · 按首次保存时间，从新到旧');
-  if(failed.length){const box=el(target,'details','life-history');el(box,'summary','',failed.length+' 条暂不可读 · 搜索范围不完整');for(const e of failed)btn(box,e.path,()=>this.openFile(e.path),'life-btn is-quiet is-small');btn(box,'重新加载',()=>this.refresh(),'life-btn is-quiet');}
-  if(!matches.length){el(target,'div','life-empty',terms.length?'没有匹配的收集。可以试试来源网站或摘录里的关键词。':'把刚刚看到的链接贴在上面。标题和整理，都可以以后再补。');return;}
-  if(terms.length){this.collectionPages(target,matches);return;}
-  const threshold=Date.now()-7*24*3600*1000,recent=matches.filter(e=>Date.parse(e.created)>=threshold).slice(0,10),paths=new Set(recent.map(e=>e.path)),older=matches.filter(e=>!paths.has(e.path));
-  if(recent.length){this.section(target,'最近收集');for(const entry of recent)this.collectionCard(target,entry);}else el(target,'p','life-status','最近七天没有新收集，以前的内容在下方。');
-  if(older.length){const history=el(target,'details','life-history');el(history,'summary','','更早的收集 · '+older.length+' 条（展开浏览全部）');const items=el(history,'div','life-history-body');let loaded=false;const load=()=>{if(history.open&&!loaded){loaded=true;this.collectionPages(items,older);}};history.addEventListener('toggle',()=>{this.historyOpen.collect=history.open;load();});history.open=!!this.historyOpen.collect;load();}
- }
- collectionPages(parent,entries){const cards=el(parent,'div','life-collect-list'),controls=el(parent,'div','life-entry-pagination');let shown=0;const more=()=>{const end=Math.min(shown+20,entries.length);for(let i=shown;i<end;i++)this.collectionCard(cards,entries[i]);shown=end;controls.empty();if(shown<entries.length)btn(controls,'继续翻阅 · 剩余 '+(entries.length-shown)+' 条',more,'life-btn is-quiet');else el(controls,'p','life-status','已显示全部 '+entries.length+' 条');};more();}
- collectionCard(parent,entry){
-  const card=this.previewCard(parent,'life-collect-card',entry.path,'collect');const meta=el(card,'header','life-collect-meta');icon(meta,'bookmark');el(meta,'span','life-collect-source',new URL(entry.url).hostname);const time=el(meta,'time','',fullTime(entry.created));if(entry.created)time.dateTime=entry.created;
-  el(card,'h2','life-collect-title',entry.title);const link=el(card,'a','life-collect-url',entry.url);link.href=normalizeCollectionURL(entry.url);link.target='_blank';link.rel='noopener noreferrer';
-  if(entry.notes){const excerpt=el(card,'p','life-collect-excerpt');const terms=this.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);excerpt.textContent=journalExcerpt(entry.notes,terms.find(t=>entry.notes.toLowerCase().includes(t))||'',220);}
-  if(entry.tags.length){const tags=el(card,'div','life-collect-tags');for(const tag of entry.tags)btn(tags,'#'+tag,()=>{this.query=tag;this.render();},'life-btn is-quiet is-small');}
-  const footer=el(card,'footer','life-collect-actions');const open=el(footer,'a','life-collect-open');icon(open,'external-link');el(open,'span','','打开原网页');open.href=normalizeCollectionURL(entry.url);open.target='_blank';open.rel='noopener noreferrer';
-  btn(footer,this.plugin.getDraft('collect-edit:'+entry.path)?'继续编辑':'编辑收集',()=>new CollectionEditModal(this,entry).open(),'life-btn is-quiet is-small','pencil');btn(footer,'阅读全文',()=>this.readFile(entry.path,'collect'),'life-btn is-quiet is-small','file-text');
-  if(entry.updated&&entry.updated!==entry.created)el(card,'p','life-status life-collect-updated','修改于 '+fullTime(entry.updated));
- }
+  scheduleVaultMapSave(kind, delay = 220) {
+    const canWrite = (kind === 'todo' && Array.isArray(this.todoNotes) && typeof this.plugin?.todos?.saveNotes === 'function')
+      || (kind === 'resource' && this.resourceMap && !this.resourceMap._error && typeof this.plugin?.resources?.save === 'function')
+      || (kind === 'idea' && this.ideaState && !this.ideaState._error && typeof this.plugin?.ideas?.saveMapMeta === 'function');
+    if (!canWrite) {
+      if (typeof this.plugin?.scheduleSaveState === 'function') this.plugin.scheduleSaveState();
+      else this.plugin?.saveState?.().catch?.(report);
+      return;
+    }
+    if (!this.collapsedSaveTimers) this.collapsedSaveTimers = new Map();
+    clearTimeout(this.collapsedSaveTimers.get(kind));
+    const timer = setTimeout(() => {
+      this.collapsedSaveTimers.delete(kind);
+      this.writeVaultMapKind(kind).catch(err => console.error('[dr-shi-life] 导图状态写入失败', kind, err));
+    }, delay);
+    timer?.unref?.();
+    this.collapsedSaveTimers.set(kind, timer);
+  }
 
- journalTabs(body,kind){const tabs=el(body,'div','life-journal-tabs');tabs.setAttribute('aria-label','日记类别');for(const [key,cfg] of Object.entries(JOURNALS)){const b=btn(tabs,cfg.title,()=>this.navigate(key),'life-btn '+(kind===key?'is-primary':'is-quiet'),cfg.icon);if(kind===key)b.setAttribute('aria-current','page');}}
- writeJournal(kind,date=localDay()){new JournalCreateModal(this.plugin,kind,date,async file=>{await this.openFile(file.path);this.plugin.journals.invalidate(file.path);}).open();}
- openDay(date){if(!validDay(date))throw Error('请选择有效日期。');this.dayDate=date;this.navigate('day');}
- journalFeed(body,kind){const cfg=JOURNALS[kind];const h=this.heading(body,cfg.title,cfg.sub);btn(h,'写'+cfg.title,()=>this.writeJournal(kind),'life-btn is-primary','pen-line');this.journalTabs(body,kind);const tools=el(body,'div','life-journal-tools');const search=el(tools,'input','life-search');search.type='search';search.placeholder='搜索'+cfg.title+'正文或关键词…';search.setAttribute('aria-label','搜索'+cfg.title+'正文');search.value=this.query;const emptyLabel=el(tools,'label','life-status');const show=el(emptyLabel,'input','');show.type='checkbox';show.checked=this.journalShowEmpty;el(emptyLabel,'span','','显示空白记录');btn(tools,'今天的三类记录',()=>this.openDay(localDay()),'life-btn is-quiet is-small','calendar-days');const errorsPanel=el(body,'div','life-journal-errors');const status=el(body,'p','life-status life-journal-load','正在加载正文…');status.setAttribute('role','status');const target=el(body,'div','life-journal-stream');const generation=this.feedGeneration;let records=null;const draw=()=>{if(!records)return;target.empty();const terms=this.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);const all=records.filter(n=>!n.error&&(this.journalShowEmpty||!n.empty)&&terms.every(t=>n.text.toLocaleLowerCase().includes(t)));const hidden=records.filter(n=>n.empty).length;const failed=records.filter(n=>n.error).length;status.textContent=terms.length?'正文匹配 '+all.length+' 篇 · 已搜索 '+(records.length-failed)+'/'+records.length+' 篇':all.length+' 篇'+(!this.journalShowEmpty&&hidden?' · 隐藏 '+hidden+' 篇空白记录':'')+' · 新的在前';if(failed)status.textContent+=' · '+failed+' 篇暂不可读';if(!all.length){el(target,'p','life-empty',terms.length?'没有匹配的正文。':'还没有正文记录。写下一点今天的感受吧。');return;}for(const note of all.slice(0,this.journalLimit))this.journalCard(target,note,kind,terms);if(all.length>this.journalLimit)btn(target,'继续翻阅 · 还有 '+(all.length-this.journalLimit)+' 篇',()=>{this.journalLimit+=12;draw();},'life-btn is-quiet');};search.addEventListener('input',()=>{this.query=search.value;this.journalLimit=12;draw();});show.addEventListener('change',()=>{this.journalShowEmpty=show.checked;this.journalLimit=12;draw();});this.plugin.journals.list(kind,{tolerateReadErrors:true,onscan:p=>{if(status.isConnected)status.textContent='读取正文 '+p.done+'/'+p.total+' · '+Math.round(p.percent)+'% · '+Math.round(p.elapsedMs/1000)+' 秒';}}).then(result=>{if(generation!==this.feedGeneration||!target.isConnected)return;records=result;const failed=records.filter(n=>n.error);if(failed.length){const box=el(errorsPanel,'details','life-history');el(box,'summary','',failed.length+' 篇暂时无法读取 · 搜索范围不完整');const items=el(box,'div','life-history-body');el(items,'p','life-status','这些文件暂时无法从本机读取。可以打开原文件检查，再重试加载。');for(const note of failed)btn(items,note.path,()=>this.openFile(note.path),'life-btn is-quiet is-small');btn(errorsPanel,'重试未读文件',()=>this.refresh(),'life-btn is-quiet is-small','refresh-cw');}draw();}).catch(err=>{if(!target.isConnected)return;status.textContent='读取失败：'+err.message;btn(target,'重试',()=>this.refresh(),'life-btn is-quiet');});}
- journalCard(parent,note,kind,terms=[]){
-  const cfg=JOURNALS[kind],card=this.previewCard(parent,'life-journal-card',note.path,kind);
-  card.setAttribute('aria-label',(note.name||note.date||cfg.title)+'，双击或按 Enter 阅读全文');
-  const meta=el(card,'header','life-journal-meta');icon(meta,cfg.icon);el(meta,'span','',cfg.title);
-  const time=el(meta,'time','',note.date||'日期未标注');if(note.date)time.dateTime=note.date;
-  const actions=el(meta,'div','life-journal-meta-actions');
-  btn(actions,'编辑',()=>this.openFile(note.path),'life-btn is-quiet is-small','pencil');
-  if(note.date)btn(actions,'同一天的记录',()=>this.openDay(note.date),'life-btn is-quiet is-small','calendar-days');
-  const title=note.name.replace(/^\d{4}-\d{2}-\d{2}\s*/,'').trim();el(card,'h2','life-journal-title',title||note.date||note.name);
-  const keyword=terms.find(t=>note.text.toLowerCase().includes(t))||'';el(card,'p','life-journal-excerpt',journalExcerpt(note.text,keyword,180)||'这篇还没有正文。');
-  return card;
- }
- dayOverview(body){const date=this.dayDate;this.heading(body,date+' · 当天记录','三个独立的记录空间，在同一天相遇。日历上的点仅代表日常日记。');const picker=el(body,'div','life-day-picker');btn(picker,'前一天',()=>this.openDay(window.moment(date).subtract(1,'day').format('YYYY-MM-DD')),'life-btn is-quiet','chevron-left');const input=el(picker,'input','');input.type='date';input.value=date;input.setAttribute('aria-label','选择记录日期');input.addEventListener('change',()=>{if(validDay(input.value))this.openDay(input.value);});btn(picker,'后一天',()=>this.openDay(window.moment(date).add(1,'day').format('YYYY-MM-DD')),'life-btn is-quiet','chevron-right');btn(picker,'今天',()=>this.openDay(localDay()),'life-btn is-quiet');const groups=this.plugin.journals.day(date);const grid=el(body,'div','life-day-grid');for(const [kind,cfg] of Object.entries(JOURNALS)){const section=el(grid,'article','life-day-section');const head=el(section,'header','life-journal-meta');icon(head,cfg.icon);el(head,'h2','',cfg.title);const notes=groups[kind]||[];el(section,'p','life-status',notes.length?notes.length+' 篇记录':'尚未记录');for(const note of notes){const item=el(section,'div','life-day-note');el(item,'h3','',note.name);const preview=el(item,'p','life-journal-excerpt','正在加载摘要…');const file=this.app.vault.getAbstractFileByPath(note.path);this.app.vault.cachedRead(file).then(raw=>{if(preview.isConnected)preview.textContent=journalExcerpt(journalText(raw),'',140)||'这篇还没有正文。';}).catch(err=>{if(preview.isConnected)preview.textContent='读取失败：'+err.message;});btn(item,'打开记录',()=>this.openFile(note.path),'life-btn is-primary is-small','pen-line');}if(!notes.length||kind!=='journal')btn(section,notes.length?'再记一篇':'写'+cfg.title,()=>this.writeJournal(kind,date),'life-btn is-quiet','plus');btn(section,'浏览全部'+cfg.title,()=>this.navigate(kind),'life-btn is-quiet is-small');}}
+  async writeVaultMapKind(kind) {
+    if (kind === 'todo') {
+      if (!Array.isArray(this.todoNotes) || typeof this.plugin?.todos?.saveNotes !== 'function') return;
+      if (this.todoCollapsed) this.mapMeta().collapsed = [...this.todoCollapsed];
+      this.mapMeta().doneRetention = this.serializeDoneRetention();
+      await this.saveMapNotes();
+    } else if (kind === 'resource') {
+      if (!this.resourceMap || this.resourceMap._error || typeof this.plugin?.resources?.save !== 'function') return;
+      if (this.resourceCollapsed) this.resourceMap.collapsed = [...this.resourceCollapsed];
+      await this.saveResourceMap();
+    } else if (kind === 'idea') {
+      if (!this.ideaState || this.ideaState._error || typeof this.plugin?.ideas?.saveMapMeta !== 'function') return;
+      if (this.ideaCollapsed) this.ideaState.collapsed = [...this.ideaCollapsed];
+      await this.saveIdeaMapMeta();
+    }
+  }
 
- projectCards(body){const grid=el(body,'div','life-project-grid');for(const p of PROJECTS){const card=el(grid,'article','life-project-card');card.dataset.tone=p.tone;icon(el(card,'div','life-project-icon'),p.icon);el(card,'div','life-project-label',p.label);el(card,'h3','',p.title);el(card,'p','',p.text);const footer=el(card,'div','life-project-footer');btn(footer,'进入工作台',()=>this.navigate(p.id),'life-project-link','arrow-up-right');}}
- projects(body){this.heading(body,'Projects','把长期方向，落到具体的学习、研究与工作。');this.projectCards(body);const others=this.panel(body,'其他项目与生活');this.noteList(others,[['数学建模教培','Agent/3-协作/项目待办/数学建模教培.md'],['个人网站与数据','Agent/3-协作/项目待办/个人网站与数据.md'],['AI 与设备工作流','Agent/3-协作/项目待办/AI与设备工作流.md'],['生活与行政','Agent/3-协作/项目待办/生活与行政.md']].map(([name,path])=>({name,path})),'folder');}
- collection(body,kind){const cfg=COLLECTIONS[kind];if(!cfg)return;const h=this.heading(body,cfg.title,cfg.sub);if(['blog','reading','experience','handbook','blux'].includes(kind))btn(h,`新建${cfg.createTitle||cfg.title}`,()=>this.create(kind),'life-btn is-primary','plus');if(kind==='reading'){const links=el(body,'div','life-toolbar');btn(links,'阅读与书单',()=>this.openFile('读书笔记/README.md'),'life-btn is-quiet','list');}if(kind==='journal')btn(h,'写今天',()=>this.daily(),'life-btn is-primary','pen-line');if(['courses','blux'].includes(kind)){const p=PROJECTS.find(p=>p.id===kind);const tools=el(body,'div','life-toolbar');btn(tools,'查看项目待办',()=>this.readFile(p.task,kind),'life-btn is-quiet','list-checks');btn(tools,'工作台笔记',()=>this.readFile(p.path,kind),'life-btn is-quiet','notebook');if(kind==='blux')btn(tools,'架构图',()=>this.openFile('Blux架构图.canvas'),'life-btn is-quiet','workflow');}
- const toolbar=el(body,'div','life-toolbar');const search=el(toolbar,'input','life-search');search.type='search';search.placeholder=`搜索${cfg.title}标题…`;search.setAttribute('aria-label',`搜索${cfg.title}`);search.value=this.query;const list=el(body,'div','life-panel life-panel-body');const update=()=>{list.empty();const all=this.snapshot.collections[kind]||[];const q=this.query.trim().toLowerCase();const filtered=all.filter(n=>n.name.toLowerCase().includes(q));el(list,'div','life-status',`${filtered.length} 篇${q?'匹配笔记':''}`);this.noteList(list,filtered.slice(0,this.limit),cfg.icon);if(filtered.length>this.limit)btn(list,`再显示 ${Math.min(40,filtered.length-this.limit)} 篇`,()=>{this.limit+=40;update();},'life-btn is-quiet');};search.addEventListener('input',()=>{this.query=search.value;this.limit=40;update();});update();}
- noteList(parent,notes,symbol){if(!notes.length){el(parent,'div','life-empty','还没有内容。下一篇，从这里开始。');return;}for(const n of notes){const row=el(parent,'button','life-note-row');row.type='button';icon(el(row,'span','life-note-icon'),symbol);const info=el(row,'span','life-note-info');el(info,'span','life-note-title',n.name);el(info,'span','life-note-meta',n.mtime?`${fmtTime(n.mtime)} 编辑 · ${n.path.split('/').slice(0,-1).join('/')}`:n.path.split('/').slice(0,-1).join('/'));icon(el(row,'span','life-note-arrow'),'arrow-up-right');row.addEventListener('click',()=>this.readFile(n.path).catch(report));}}
- now(body){const h=this.heading(body,'Now','方向、取舍，以及仍在生长的问题。');btn(h,'编辑 Now',()=>this.openFile('Now.md'),'life-btn is-quiet','pencil');const target=this.panel(body,'我的路线');this.markdown(target,'Now.md');}
- rotation(body){this.heading(body,'PhD 轮转','在真实的研究中，找到值得追问的问题。');const tools=el(body,'div','life-toolbar');btn(tools,'轮转与选题待办',()=>this.readFile('Agent/3-协作/项目待办/博士轮转与选题.md','rotation'),'life-btn is-primary','list-checks');btn(tools,'轮转主页',()=>this.readFile('1-Projects/PhD轮转.md','rotation'),'life-btn is-quiet','notebook');const g=el(body,'div','life-detail-grid');const lab=this.panel(g,'叶组科研');this.noteList(lab,[['科研总入口','Agent/3-协作/项目待办/叶组科研.md'],['选题','Agent/3-协作/项目待办/叶组科研/选题.md'],['数据探索','Agent/3-协作/项目待办/叶组科研/数据探索.md'],['跑轮','Agent/3-协作/项目待办/叶组科研/跑轮.md'],['叶智文论文阅读','Now/读完Zhiwen_Ye的papers/README.md']].map(([name,path])=>({name,path})),'orbit');const phd=this.panel(g,'培养与资源');this.noteList(phd,[['博士规划','2-Areas/学业/博士规划/西湖&SMART联培博士/西湖&SMART联培博士.md'],['导师资料','Agent/3-协作/SMART导师卡/README.md'],['SMART 实验设施','SMART实验设施.md']].map(([name,path])=>({name,path})),'graduation-cap');}
- reader(body){const f=this.app.vault.getAbstractFileByPath(this.previewPath);const head=this.heading(body,f?.basename||'笔记','');btn(head,'返回列表',()=>this.navigate(this.previousRoute||'home'),'life-btn is-quiet','arrow-left');btn(head,'在 Obsidian 中编辑',()=>this.openFile(this.previewPath),'life-btn is-primary','pencil');const target=el(body,'article','life-panel life-panel-body life-reader markdown-rendered');this.markdown(target,this.previewPath);}
- async markdown(target,path){try{const file=this.app.vault.getAbstractFileByPath(path);if(!file)throw new Error(`未找到 ${path}`);const content=await this.app.vault.cachedRead(file);if(!target.isConnected)return;const body=content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,'');await MarkdownRenderer.render(this.app,body,target,path,this.renderComponent);target.addEventListener('click',e=>{const a=e.target.closest?.('a.internal-link');if(a){e.preventDefault();e.stopPropagation();this.app.workspace.openLinkText(a.getAttribute('data-href')||a.getAttribute('href'),path,'tab').catch(report);}},true);}catch(e){el(target,'p','life-error',e.message);}}
+  flushVaultMapSaves() {
+    if (!this.collapsedSaveTimers?.size) return Promise.resolve();
+    const kinds = [...this.collapsedSaveTimers.keys()];
+    for (const k of kinds) { clearTimeout(this.collapsedSaveTimers.get(k)); this.collapsedSaveTimers.delete(k); }
+    return Promise.all(kinds.map(k => this.writeVaultMapKind(k).catch(err => console.error('[dr-shi-life] 导图状态刷盘失败', k, err))));
+  }
 
- album(body){
-  this.heading(body,'相册与附件','图片实际归入相册文件夹；重新被笔记引用后，自动回到附件目录。');
-  const tools=el(body,'div','life-image-tools');const search=el(tools,'input','life-search');search.type='search';search.placeholder='搜索图片名、所在目录或引用笔记…';search.setAttribute('aria-label','搜索相册与图片附件');search.value=this.query;
-  btn(tools,'重新检查引用',()=>this.refresh(),'life-btn is-quiet','refresh-cw');btn(tools,'整理到相册文件夹',()=>this.plugin.organizeImages(true),'life-btn is-primary','folder-input');const moveStatus=el(body,'div','life-image-progress life-image-move-status');moveStatus.dataset.imageMoveStatus='true';this.updateImageOrganizationStatus();
-  const status=el(body,'div','life-image-progress');status.setAttribute('role','status');status.setAttribute('aria-live','polite');const message=el(status,'p','life-status','正在检查图片引用…');const bar=el(status,'progress','');bar.max=100;bar.value=0;
-  const target=el(body,'div','life-image-results'),generation=this.feedGeneration;let result=null;
-  search.addEventListener('input',()=>{this.query=search.value;this.imageLimit=40;if(result)this.imageResults(target,result);});
-  this.plugin.scanImages(p=>{if(status.isConnected){bar.value=p.percent;message.textContent='检查引用 '+p.done+'/'+p.total+' · '+p.percent+'% · 已用 '+Math.round(p.elapsedMs/1000)+' 秒';}}).then(scan=>{if(generation!==this.feedGeneration||!target.isConnected)return;result=scan;bar.value=scan.total?Math.round(scan.scanned/scan.total*100):100;message.textContent='已处理 '+scan.scanned+'/'+scan.total+' 份笔记与画布 · '+new Date(scan.generatedAt).toLocaleTimeString('zh-CN',{hour12:false});this.imageResults(target,scan);}).catch(err=>{if(status.isConnected){message.textContent='检查失败：'+err.message;bar.removeAttribute('value');}});
- }
+  syncVaultViewState() {
+    this.ensureCollapsedState();
+    const settings = this.plugin?.settings;
+    if (Array.isArray(this.todoNotes) && this.plugin?.todos) {
+      const meta = this.mapMeta();
+      let migrateTodo = false;
+      if (this.collapsedSaveTimers?.has('todo')) {
+        meta.collapsed = [...this.todoCollapsed];
+        meta.doneRetention = this.serializeDoneRetention();
+      } else {
+        if (this.plugin.todos.mapHasCollapsed) {
+          this.todoCollapsed = new Set(Array.isArray(meta.collapsed) ? meta.collapsed : []);
+          if (settings) settings.todoCollapsed = [...this.todoCollapsed];
+        } else if (this.todoCollapsed.size > 0) {
+          meta.collapsed = [...this.todoCollapsed];
+          migrateTodo = true;
+        }
+        if (this.plugin.todos.mapHasDoneRetention) {
+          this.applyVaultDoneRetention(meta.doneRetention);
+        } else {
+          const curRet = this.serializeDoneRetention();
+          if (Object.keys(curRet.scopes).length || Object.keys(curRet.doneAt).length) {
+            meta.doneRetention = curRet;
+            migrateTodo = true;
+          }
+        }
+      }
+      if (migrateTodo) this.scheduleVaultMapSave('todo', 300);
+    }
+    if (this.resourceMap && !this.resourceMap._error) {
+      if (this.collapsedSaveTimers?.has('resource')) {
+        this.resourceMap.collapsed = [...this.resourceCollapsed];
+      } else if (this.plugin?.resources?.hasCollapsed) {
+        this.resourceCollapsed = new Set(Array.isArray(this.resourceMap.collapsed) ? this.resourceMap.collapsed : []);
+        if (settings) settings.resourceCollapsed = [...this.resourceCollapsed];
+      } else if (this.resourceCollapsed.size > 0 && typeof this.plugin?.resources?.save === 'function') {
+        this.resourceMap.collapsed = [...this.resourceCollapsed];
+        this.scheduleVaultMapSave('resource', 300);
+      }
+    }
+    if (this.ideaState && !this.ideaState._error) {
+      if (this.collapsedSaveTimers?.has('idea')) {
+        this.ideaState.collapsed = [...this.ideaCollapsed];
+      } else if (this.plugin?.ideas?.hasCollapsed) {
+        this.ideaCollapsed = new Set(Array.isArray(this.ideaState.collapsed) ? this.ideaState.collapsed : []);
+        if (settings) settings.ideaCollapsed = [...this.ideaCollapsed];
+      } else if (this.ideaCollapsed.size > 0 && typeof this.plugin?.ideas?.saveMapMeta === 'function') {
+        this.ideaState.collapsed = [...this.ideaCollapsed];
+        this.scheduleVaultMapSave('idea', 300);
+      }
+    }
+  }
 
- updateImageOrganizationStatus(){
-  const node=this.contentEl.querySelector('[data-image-move-status]');if(!node)return;node.empty();const status=this.plugin.settings.imageOrganizeStatus;
-  if(!status){el(node,'p','life-status',this.plugin.settings.physicalAlbums?'实体相册自动整理已开启。':'点击“整理到相册文件夹”，开始实际迁移并开启后续自动整理。');return;}
-  const running=['scanning','moving','planned','renaming','verifying'].includes(status.phase)||!!this.plugin.imageOrganizing;
-  el(node,'p','life-status',running?'正在整理图片 '+(status.done||0)+'/'+(status.total||0)+' · 已用 '+Math.round((status.elapsedMs||0)/1000)+' 秒':status.phase==='failed'?'整理未完成：'+status.message:'本次移动 '+(status.movedCount||0)+' 张'+(status.errorCount?' · '+status.errorCount+' 项未完成':'')+(status.warningCount?' · '+status.warningCount+' 项链接待核对':'')+' · 实体相册自动整理'+(this.plugin.settings.physicalAlbums?'已开启':'已关闭'));
-  if(running){const progress=el(node,'progress','');progress.max=100;if(typeof status.percent==='number')progress.value=status.percent;if(status.current)el(node,'p','life-status',status.current);}
-  if(status.lastMovedCount)el(node,'p','life-status','上次实际移动 '+status.lastMovedCount+' 张 · '+fullTime(status.lastMovedAt));
-  if(status.errors?.length||status.warnings?.length){const detail=el(node,'details','');el(detail,'summary','','查看未完成项目');for(const error of [...(status.errors||[]),...(status.warnings||[])])el(detail,'p','life-status',(error.path||'')+' '+error.message);}
- }
- imageNote(path){return this.plugin.settings?.imageNotes?.[path]||'';}
- async saveImageNote(path,note){this.plugin.settings.imageNotes=this.plugin.settings.imageNotes||{};const value=String(note||'').trim();if(value)this.plugin.settings.imageNotes[path]=value;else delete this.plugin.settings.imageNotes[path];await this.plugin.saveState?.();}
- async renameImage(file,name){
-  const oldPath=file.path;let nextName=String(name||'').trim();if(!nextName)throw Error('图片名称不能为空。');if(/[\\/:*?"<>|]/.test(nextName))throw Error('图片名称不能包含路径分隔符或系统保留字符。');
-  const ext=oldPath.match(/\.[^.]+$/)?.[0]||'';if(!/\.[^.]+$/.test(nextName)&&ext)nextName+=ext;const dir=oldPath.includes('/')?oldPath.slice(0,oldPath.lastIndexOf('/')):'';const nextPath=dir?dir+'/'+nextName:nextName;if(nextPath===oldPath)return;
-  const source=this.app.vault.getAbstractFileByPath(oldPath);if(!source)throw Error('图片文件已不存在，请刷新相册。');if(this.app.fileManager?.renameFile)await this.app.fileManager.renameFile(source,nextPath);else await this.app.vault.rename(source,nextPath);
-  file.path=nextPath;file.name=nextName;this.plugin.settings.imageNotes=this.plugin.settings.imageNotes||{};if(this.plugin.settings.imageNotes[oldPath]){this.plugin.settings.imageNotes[nextPath]=this.plugin.settings.imageNotes[oldPath];delete this.plugin.settings.imageNotes[oldPath];}await this.plugin.saveState?.();
- }
- async trashImage(file){const source=this.app.vault.getAbstractFileByPath(file.path);if(!source)throw Error('图片文件已不存在，请刷新相册。');await this.app.vault.trash(source,false);if(this.plugin.settings?.imageNotes)delete this.plugin.settings.imageNotes[file.path];await this.plugin.saveState?.();}
- openImagePreview(file,items){new ImagePreviewModal(this,file,items).open();}
- imageResults(target,result){
-  target.empty();const counts={album:0,referenced:0,uncertain:0,all:result.images.length};for(const file of result.images){if(file.state==='referenced')counts.referenced++;else counts.album++;if(file.state==='uncertain')counts.uncertain++;}
-  const tabs=el(target,'div','life-image-tabs');tabs.setAttribute('aria-label','图片分类');for(const [key,label] of [['album','相册'],['referenced','笔记附件'],['uncertain','待核对'],['all','全部图片']]){const button=btn(tabs,label+' · '+counts[key],()=>{this.imageFilter=key;this.imageLimit=40;this.imageResults(target,result);},'life-btn '+(this.imageFilter===key?'is-primary':'is-quiet'));if(this.imageFilter===key)button.setAttribute('aria-current','page');}
-  if(!result.complete){const warning=el(target,'div','life-image-warning');el(warning,'p','',result.errors.length+' 处引用检查未完成。没有已知引用的图片暂列为“待核对”，请先核对来源再决定清理。');const details=el(warning,'details','');el(details,'summary','','查看未完成检查的来源');for(const err of result.errors){const row=el(details,'div','life-image-error');if(err.path)btn(row,err.path,()=>this.openFile(err.path),'life-btn is-quiet is-small');else el(row,'strong','','未完成部分');el(row,'span','life-status',err.message);}}
-  const note=this.imageFilter==='referenced'?'这些图片已有笔记引用，展开卡片可查看来源。':this.imageFilter==='uncertain'?'引用关系尚不明确，这些图片需要核对。':'相册集中展示无引用或引用待核对的图片。复制嵌入链接，粘贴进笔记后会自动归入附件。';el(target,'p','life-status',note);
-  const terms=this.query.trim().toLowerCase().split(/\s+/).filter(Boolean);const list=result.images.filter(file=>(this.imageFilter==='all'||(this.imageFilter==='album'?file.state!=='referenced':file.state===this.imageFilter))&&terms.every(term=>(file.path+' '+file.refs.map(ref=>ref.path).join(' ')).toLowerCase().includes(term))).sort((a,b)=>b.mtime-a.mtime||a.path.localeCompare(b.path));
-  el(target,'p','life-status',list.length+' 张'+(terms.length?'匹配图片':' · 最近修改的在前'));if(!list.length){el(target,'div','life-empty',terms.length?'没有匹配的图片。':'这里暂时没有图片。');return;}
-  const grid=el(target,'div','life-image-grid');for(const file of list.slice(0,this.imageLimit))this.imageCard(grid,file,list);
-  if(list.length>this.imageLimit)btn(target,'继续浏览 · 还有 '+(list.length-this.imageLimit)+' 张',()=>{this.imageLimit+=40;this.imageResults(target,result);},'life-btn is-quiet');
- }
- imageCard(parent,file,items){
-  const card=el(parent,'article','life-image-card');card.dataset.state=file.state;
-  const preview=el(card,'button','life-image-preview');preview.type='button';preview.setAttribute('aria-label','打开图片 '+file.name);
-  const source=this.app.vault.getAbstractFileByPath(file.path);if(source){const img=el(preview,'img','');img.src=this.app.vault.getResourcePath(source);img.alt=file.name;img.loading='lazy';img.addEventListener('error',()=>{img.remove();icon(preview,'image-off');el(preview,'span','','暂无法预览，点击打开');});}else{icon(preview,'image-off');el(preview,'span','','文件暂不可用。');}preview.addEventListener('click',()=>{try{this.openImagePreview(file,items);}catch(error){report(error);}});
-  const info=el(card,'div','life-image-info');const badges=el(info,'div','life-image-badges');el(badges,'span','life-image-state',file.state==='referenced'?'已被引用':file.state==='uncertain'?'待核对':'无笔记引用');el(badges,'span','life-status',file.size>=1048576?(file.size/1048576).toFixed(1)+' MB':Math.ceil(file.size/1024)+' KB');
-  el(info,'h3','',file.name);el(info,'p','life-image-path',file.path);if(file.mtime)el(info,'p','life-status','修改于 '+fullTime(file.mtime));
-  const actions=el(info,'div','life-image-actions');btn(actions,'打开图片',()=>this.openFile(file.path),'life-btn is-quiet is-small','expand');btn(actions,'复制嵌入链接',async()=>{await navigator.clipboard.writeText('![['+file.path+']]');new Notice('已复制图片嵌入链接，粘贴到笔记即可复用');},'life-btn is-quiet is-small','copy');
-  if(file.refs.length){const refs=el(info,'details','life-image-refs');el(refs,'summary','',file.refs.length+' 篇引用来源');for(const ref of file.refs)btn(refs,ref.name||ref.path,()=>this.openFile(ref.path),'life-btn is-quiet is-small');}
- }
+  getViewType() { return VIEW; }
+  getDisplayText() { return 'Dr.Shi · Life'; }
+  getIcon() { return 'compass'; }
 
- system(body){this.heading(body,'系统与插件','让工具各司其职，内容始终留在自己的笔记里。');const plugins=[
- {id:'dr-shi-life',name:'Dr.Shi Life',desc:'独立前端、任务交互、分类浏览与快速创建。',action:()=>this.navigate('home'),label:'打开首页'},
- {id:'homepage',name:'Homepage',desc:'将启动入口和主页按钮接到 Life 前端。',action:()=>this.plugin.runCommand('homepage:open-homepage'),label:'打开主页'},
- 
- {id:'calendar',name:'Calendar',desc:'日期导航与现有日记系统。',action:()=>this.calendar(),label:'打开日历'},
- {id:'obsidian-excalidraw-plugin',name:'Excalidraw',desc:'保留现有图示与手绘的原生编辑体验。',action:()=>this.openDrawing(),label:'打开绘图'},
- {id:'custom-font-loader',name:'Custom Font Loader',desc:'保留笔记字体；Life 界面使用清晰的系统字体。',action:()=>this.readFile('Obsidian/系统与附件.md','system'),label:'字体与附件'}
- ];const grid=el(body,'div','life-plugin-grid');for(const p of plugins){const card=el(grid,'article','life-plugin-card');const header=el(card,'header','');const on=!!this.app.plugins?.plugins?.[p.id];el(header,'span','life-plugin-indicator '+(on?'is-on':'is-off'),on?'已启用':'未启用');el(card,'h3','',p.name);el(card,'p','',p.desc);const action=btn(card,p.label,p.action,'life-btn is-quiet is-small');if(!on){action.disabled=true;action.title='请在 Obsidian 设置中启用该插件';}}
- const agent=this.panel(body,'Agent 与使用说明');this.noteList(agent,[['Agent 协作入口','Agent/Agent入口.md'],['协作规范','Agent/协作规则.md'],['Life 前端使用说明','Obsidian/首页使用说明.md']].map(([name,path])=>({name,path})),'sparkles');
+  getState() {
+    const base = typeof super.getState === 'function' ? (super.getState() || {}) : {};
+    const state = { ...base, route: this.route || 'home' };
+    if (this.route === 'reader' && this.previewPath) {
+      state.previewPath = this.previewPath;
+      if (this.previousRoute) state.previousRoute = this.previousRoute;
+    }
+    if (this.route === 'day' && this.dayDate) {
+      state.dayDate = this.dayDate;
+    }
+    return state;
+  }
 
- this.section(body,'图片与附件');const images=this.app.vault.getFiles().filter(f=>isImagePath(f.path));el(body,'p','life-status',images.length+' 张图片 · 根据笔记引用关系自动分类');const links=el(body,'div','life-toolbar');btn(links,'查看相册',()=>{this.imageFilter='album';this.navigate('album');},'life-btn is-primary','images');btn(links,'查看笔记附件',()=>{this.imageFilter='referenced';this.navigate('album');},'life-btn is-quiet','paperclip');btn(links,'附件目录与说明',()=>this.readFile('Obsidian/系统与附件.md','system'),'life-btn is-quiet','folder');}
- async openDrawing(){const f=this.app.vault.getMarkdownFiles().find(f=>f.path.startsWith('Excalidraw/')&&f.name.endsWith('.excalidraw.md'));if(!f)throw new Error('Excalidraw 目录没有可打开的绘图。');await this.openFile(f.path);}
+  async setState(state, result) {
+    const nextRoute = typeof state?.route === 'string' && state.route ? state.route : null;
+    const nextPreview = nextRoute === 'reader' && typeof state?.previewPath === 'string' ? state.previewPath : null;
+    const nextPrevRoute = nextRoute === 'reader' && typeof state?.previousRoute === 'string' ? state.previousRoute : this.previousRoute;
+    const nextDay = nextRoute === 'day' && typeof state?.dayDate === 'string' && validDay(state.dayDate) ? state.dayDate : null;
+    if (nextRoute) {
+      const changed = this.route !== nextRoute
+        || (nextRoute === 'reader' && this.previewPath !== nextPreview)
+        || (nextRoute === 'day' && nextDay && this.dayDate !== nextDay);
+      const recordHistory = this._hasInitialState && changed;
+      this._hasInitialState = true;
+      this.applyNavigationState({ route: nextRoute, previewPath: nextPreview, previousRoute: nextPrevRoute, dayDate: nextDay });
+      if (recordHistory && result) result.history = true;
+    } else {
+      this._hasInitialState = true;
+    }
+    if (typeof super.setState === 'function') await super.setState(state, result);
+  }
+
+  async onOpen() {
+    this.contentEl.classList.add('dr-life');
+    this.contentEl.empty();
+    this.registerDomEvent(this.contentEl, 'focusout', () => { if (this.pendingRefresh) this.scheduleRefresh(); });
+    for (const type of ['pointerdown', 'wheel', 'dragstart', 'keydown']) {
+      this.registerDomEvent(this.contentEl, type, () => { this.lastInteraction = Date.now(); }, { passive: true });
+    }
+    const doc = this.contentEl.ownerDocument;
+    if (doc?.addEventListener) {
+      this.registerDomEvent(doc, 'keydown', event => this.onMapDocumentKeydown(event));
+      this.registerDomEvent(doc, 'visibilitychange', () => {
+        if (doc.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (this.lastVisibilitySync && now - this.lastVisibilitySync < 4000) return;
+        if (this.collapsedSaveTimers?.size || this.todoMutating || this.todoMoving || this.draggedTodo) return;
+        this.lastVisibilitySync = now;
+        if (['home', 'todo', 'timeline', 'matrix'].includes(this.route) || todoScopeForRoute(this.route)) this.scheduleRefresh(['todos', 'todoNotes']);
+        else if (this.route === 'handbook') this.scheduleRefresh(['resources', 'snap']);
+        else if (this.route === 'ideas') this.scheduleRefresh(['ideas']);
+        else if (this.route === 'kgraph') this.scheduleRefresh(['kgraph']);
+      });
+    }
+    const ignoreTodoEvent = f => this.isIgnoredModifyPath(f?.path);
+    const todoRoute = () => ['todo', 'timeline', 'matrix'].includes(this.route) || Boolean(todoScopeForRoute(this.route));
+    const inTodo = p => typeof p === 'string' && (p.startsWith('待办/') || p.startsWith('SnC/待办/'));
+    const inRes = p => typeof p === 'string' && (p === RESOURCE_MAP_PATH || p.startsWith('4-Resources/手册/') || p.startsWith('2-Areas/设备与算力/'));
+    const inIdea = p => typeof p === 'string' && IDEA_ROOT && (p === IDEA_MAP_PATH || p.startsWith(IDEA_ROOT + '/'));
+    const inKGraph = p => typeof p === 'string' && KGRAPH_PATH && (p === KGRAPH_PATH || p.startsWith('知识库/'));
+    const invalidatePath = p => {
+      if (!p) return;
+      this.plugin?.todos?.invalidate?.(p);
+      this.plugin?.ideas?.invalidate?.(p);
+    };
+    this.registerEvent(this.app.vault.on('modify', f => {
+      invalidatePath(f?.path);
+      if (ignoreTodoEvent(f)) return;
+      const scopes = this.classifyVaultPath(f?.path);
+      if (todoRoute()) {
+        if (inTodo(f?.path)) { this.scheduleRefresh(scopes); return; }
+        if (inRes(f?.path)) this.markStale('handbook');
+        if (inIdea(f?.path)) this.markStale('ideas');
+        return;
+      }
+      if (this.route === 'handbook') {
+        if (inRes(f?.path)) { this.scheduleRefresh(scopes); return; }
+        if (inTodo(f?.path)) this.markStale('todo');
+        if (inIdea(f?.path)) this.markStale('ideas');
+        return;
+      }
+      if (this.route === 'ideas') {
+        if (inIdea(f?.path)) { this.scheduleRefresh(scopes); return; }
+        if (inTodo(f?.path)) this.markStale('todo');
+        if (inRes(f?.path)) this.markStale('handbook');
+        return;
+      }
+      if (this.route === 'kgraph') {
+        if (inKGraph(f?.path)) { this.scheduleRefresh(['kgraph']); return; }
+        return;
+      }
+      if (inRes(f?.path)) this.markStale('handbook');
+      if (inKGraph(f?.path)) this.markStale('kgraph');
+      if (this.route === 'album' || inTodo(f?.path) || inIdea(f?.path) || f?.path === this.previewPath || f?.path === 'Now.md' || f?.path?.startsWith('0-Inbox/随手记/') || f?.path?.startsWith('0-Inbox/信息收集/') || f?.path?.startsWith('4-Resources/箴言/') || f?.path?.startsWith('日志/') || f?.path?.startsWith('2-Areas/学业/读博日记/') || f?.path?.startsWith('2-Areas/生活系统/恋爱日记/') || (!!this.plugin.private?.legacyPhdPath && f?.path === this.plugin.private.legacyPhdPath)) {
+        this.scheduleRefresh(scopes);
+      }
+    }));
+    for (const event of ['create', 'delete', 'rename']) {
+      this.registerEvent(this.app.vault.on(event, (f, oldPath) => {
+        invalidatePath(f?.path);
+        invalidatePath(oldPath);
+        if (ignoreTodoEvent(f)) return;
+        const merged = [...new Set([...this.classifyVaultPath(f?.path), ...this.classifyVaultPath(oldPath)])];
+        if (todoRoute() && !inTodo(f?.path) && !inTodo(oldPath)) {
+          if (inRes(f?.path) || inRes(oldPath)) this.markStale('handbook');
+          if (inIdea(f?.path) || inIdea(oldPath)) this.markStale('ideas');
+          return;
+        }
+        if (this.route === 'handbook' && !inRes(f?.path) && !inRes(oldPath)) {
+          if (inTodo(f?.path) || inTodo(oldPath)) this.markStale('todo');
+          if (inIdea(f?.path) || inIdea(oldPath)) this.markStale('ideas');
+          return;
+        }
+        if (this.route === 'ideas' && !inIdea(f?.path) && !inIdea(oldPath)) {
+          if (inTodo(f?.path) || inTodo(oldPath)) this.markStale('todo');
+          if (inRes(f?.path) || inRes(oldPath)) this.markStale('handbook');
+          return;
+        }
+        this.scheduleRefresh(merged.length ? merged : 'all');
+      }));
+    }
+    await this.refresh();
+  }
+
+  onMapDocumentKeydown(event) {
+    if (!event || event.__drShiMapHandled || event.defaultPrevented || !this.contentEl?.isConnected) return;
+    const doc = this.contentEl.ownerDocument || document;
+    const leaf = this.leaf, activeLeaf = this.app?.workspace?.activeLeaf;
+    if (activeLeaf && leaf && activeLeaf !== leaf) return;
+    if (leaf?.containerEl?.classList && !leaf.containerEl.classList.contains('mod-active') && !this.contentEl.contains(doc?.activeElement)) return;
+    if (doc?.querySelector?.('.modal-container,.prompt')) return;
+    const t = event.target;
+    if (t?.closest?.('input,textarea,select,[contenteditable="true"],.jv-map-input')) return;
+    if (['todo', 'todo-snc', 'todo-blux'].includes(this.route) && this.todoMap?.map?.isConnected) {
+      if (t?.closest?.('button,a') && !this.todoMap.map.contains?.(t)) return;
+      this.handleTodoMapKeydown(event);
+    } else if (this.route === 'handbook' && this.handbookView !== 'list' && this.resMap?.map?.isConnected) {
+      if (t?.closest?.('button,a') && !this.resMap.map.contains?.(t)) return;
+      this.handleResMapKeydown(event);
+    } else if (this.route === 'ideas' && this.ideasView !== 'list' && this.ideaMap?.map?.isConnected) {
+      if (t?.closest?.('button,a') && !this.ideaMap.map.contains?.(t)) return;
+      this.handleIdeaMapKeydown(event);
+    }
+  }
+
+  async onClose() {
+    this.flushVaultMapSaves?.();
+    this.disconnectMapObservers();
+    this.generation++;
+    clearTimeout(this.refreshTimer);
+    clearTimeout(this.todoModifyIgnoreTimer);
+    clearTimeout(this.resourceModifyIgnoreTimer);
+    clearTimeout(this.ideaModifyIgnoreTimer);
+    if (this.renderComponent) this.renderComponent.unload();
+    this.contentEl.empty();
+    this.contentEl.classList.remove('dr-life', 'is-jarvis');
+  }
+
+  async manualRefresh() {
+    if (this.refreshState === 'spinning') return;
+    const paint = () => {
+      const b = this.contentEl.querySelector('.life-refresh-btn');
+      if (!b) return;
+      b.classList.toggle('is-spinning', this.refreshState === 'spinning');
+      b.classList.toggle('is-done', this.refreshState === 'done');
+      b.setAttribute('aria-busy', String(this.refreshState === 'spinning'));
+      const label = [...b.querySelectorAll('span')].pop();
+      if (label) label.textContent = this.refreshState === 'done' ? '已刷新' : '刷新';
+    };
+    this.refreshState = 'spinning';
+    paint();
+    const started = Date.now();
+    try {
+      this.plugin.todos?.invalidate?.();
+      this.plugin.ideas?.invalidate?.();
+      this.plugin.journals?.invalidate?.();
+      if (this.route === 'home') { this.homeQuoteIndex = null; await this.loadHomeQuotes().catch(() => {}); }
+      await this.refresh('all');
+    } finally {
+      const wait = Math.max(0, 600 - (Date.now() - started));
+      await new Promise(r => setTimeout(r, wait));
+      this.refreshState = 'done';
+      paint();
+      clearTimeout(this.refreshDoneTimer);
+      this.refreshDoneTimer = setTimeout(() => { this.refreshState = null; paint(); }, 1200);
+      this.refreshDoneTimer?.unref?.();
+    }
+  }
+
+  scheduleRefresh(scopes) {
+    if (this.route === 'album' && this.plugin.imageOrganizing) { this.updateImageOrganizationStatus(); return; }
+    if (!this._scheduledScopes) this._scheduledScopes = new Set();
+    if (scopes === 'all' || (Array.isArray(scopes) && scopes.includes('all'))) {
+      this._scheduledAll = true;
+    } else if (Array.isArray(scopes) && scopes.length) {
+      for (const s of scopes) if (s) this._scheduledScopes.add(s);
+    } else if (typeof scopes === 'string' && scopes) {
+      this._scheduledScopes.add(scopes);
+    } else if (!this.pendingRefresh || (!this._scheduledAll && !this._scheduledScopes.size)) {
+      this._scheduledAll = true;
+    }
+    if (this.todoMutating) { this.pendingRefresh = true; return; }
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      if (this.draggedTodo || this.todoMoving) { this.pendingRefresh = true; return; }
+      const active = this.contentEl.ownerDocument?.activeElement;
+      if (active && this.contentEl.contains(active) && ['INPUT', 'TEXTAREA'].includes(active.tagName)) { this.pendingRefresh = true; return; }
+      this.pendingRefresh = false;
+      const next = this._scheduledAll || !this._scheduledScopes.size ? 'all' : [...this._scheduledScopes];
+      this._scheduledAll = false;
+      this._scheduledScopes.clear();
+      this.refresh(next).catch(report);
+    }, 350);
+  }
+
+  async refresh(scopes) {
+    const g = ++this.generation;
+    if (!this._inflightScopes) this._inflightScopes = new Set();
+    const full = !this.snapshot || !scopes || scopes === 'all' || (Array.isArray(scopes) && (!scopes.length || scopes.includes('all')));
+    if (full) {
+      for (const s of ALL_REFRESH_SCOPES) this._inflightScopes.add(s);
+    } else {
+      const list = Array.isArray(scopes) ? scopes : [scopes];
+      for (const s of list) if (s) this._inflightScopes.add(s);
+    }
+    const active = new Set(this._inflightScopes);
+    if (!this.snapshot) {
+      this.contentEl.classList.add('is-jarvis');
+      this.contentEl.empty();
+      const loading = el(this.contentEl, 'div', 'jv-loading');
+      loading.setAttribute('role', 'status');
+      el(loading, 'p', 'jv-muted', '正在读取待办…');
+      for (let i = 0; i < 3; i++) el(loading, 'div', 'jv-skeleton').setAttribute('aria-hidden', 'true');
+    }
+    try {
+      const [snap, todos, notes, resMap, ideaState, kgraphState] = await Promise.all([
+        active.has('snap') ? this.plugin.data.snapshot() : Promise.resolve(this.snapshot),
+        active.has('todos') ? this.plugin.todos.list() : Promise.resolve(this.todos),
+        active.has('todoNotes') ? (this.plugin.todos.loadNotes?.().catch(() => null) ?? Promise.resolve(null)) : Promise.resolve(this.todoNotes),
+        active.has('resources') ? (this.plugin.resources?.load?.().catch(err => ({ _error: err?.message || String(err) })) || Promise.resolve(null)) : Promise.resolve(this.resourceMap),
+        active.has('ideas') ? (this.plugin.ideas?.load?.().catch(err => ({ _error: err?.message || String(err) })) || Promise.resolve(null)) : Promise.resolve(this.ideaState),
+        active.has('kgraph') ? (this.plugin.kgraph?.load?.().catch(err => ({ _error: err?.message || String(err) })) || Promise.resolve(null)) : Promise.resolve(this.kgraphState)
+      ]);
+      if (g !== this.generation) return;
+      this._inflightScopes.clear();
+      this.snapshot = snap;
+      this.todos = todos;
+      this.todoNotes = notes === undefined ? [] : notes;
+      this.resourceMap = resMap;
+      this.ideaState = ideaState;
+      this.kgraphState = kgraphState;
+      if (full) this.staleRoutes?.clear?.();
+      else {
+        if (active.has('todos') && active.has('todoNotes')) this.staleRoutes?.delete?.('todo');
+        if (active.has('resources')) this.staleRoutes?.delete?.('handbook');
+        if (active.has('ideas')) this.staleRoutes?.delete?.('ideas');
+        if (active.has('kgraph')) this.staleRoutes?.delete?.('kgraph');
+      }
+      if (active.has('todos') || active.has('todoNotes')) this.applyCustomDomains();
+      this.syncVaultViewState();
+      this._hasInitialState = true;
+      this.render();
+    } catch (e) {
+      if (g !== this.generation) return;
+      this._inflightScopes.clear();
+      this.contentEl.empty();
+      el(this.contentEl, 'p', 'life-error', e.message);
+      btn(this.contentEl, '重新加载', () => this.refresh('all'));
+    }
+  }
+
+  applyNavigationState({ route = 'home', previewPath = null, previousRoute = null, dayDate = null } = {}) {
+    if (route === 'home') this.homeQuoteIndex = null;
+    this.route = route;
+    this.query = '';
+    this.limit = 40;
+    this.journalLimit = 12;
+    this.imageLimit = 40;
+    this.previewPath = route === 'reader' ? previewPath : null;
+    if (route === 'reader' && previousRoute) this.previousRoute = previousRoute;
+    if (route === 'day' && dayDate && validDay(dayDate)) this.dayDate = dayDate;
+    const staleKey = ['todo', 'timeline', 'matrix'].includes(route) || Boolean(todoScopeForRoute(route))
+      ? 'todo'
+      : route === 'handbook'
+        ? 'handbook'
+        : route === 'ideas'
+          ? 'ideas'
+          : route === 'kgraph'
+            ? 'kgraph'
+            : null;
+    if (staleKey && this.staleRoutes?.has(staleKey)) {
+      this.staleRoutes.delete(staleKey);
+      this.render();
+      const scopes = staleKey === 'todo' ? ['todos', 'todoNotes'] : staleKey === 'handbook' ? ['resources', 'snap'] : staleKey === 'kgraph' ? ['kgraph'] : ['ideas'];
+      this.refresh(scopes).catch(report);
+      return;
+    }
+    this.render();
+  }
+
+  commitNavigationState(nextState) {
+    const targetRoute = nextState?.route || 'home';
+    const sameState = (this.route || 'home') === targetRoute
+      && (targetRoute !== 'reader' || this.previewPath === (nextState.previewPath || null))
+      && (targetRoute !== 'day' || !nextState.dayDate || this.dayDate === nextState.dayDate);
+    if (!sameState && typeof this.leaf?.setViewState === 'function') {
+      this._hasInitialState = true;
+      const state = { route: targetRoute };
+      if (targetRoute === 'reader' && nextState.previewPath) {
+        state.previewPath = nextState.previewPath;
+        if (nextState.previousRoute) state.previousRoute = nextState.previousRoute;
+      }
+      if (targetRoute === 'day' && nextState.dayDate) state.dayDate = nextState.dayDate;
+      const promise = this.leaf.setViewState({ type: VIEW, active: true, state });
+      if (promise && typeof promise.catch === 'function') promise.catch(report);
+      return promise;
+    }
+    this._hasInitialState = true;
+    this.applyNavigationState(nextState);
+    return undefined;
+  }
+
+  navigate(route, extra = {}) {
+    if (route === 'cloud') { this.openBluxBoard().catch(report); return; }
+    return this.commitNavigationState({ ...extra, route });
+  }
+
+  async openFile(path, editing = false) {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!file || !('extension' in file)) throw new Error(`没有找到笔记：${path}`);
+    const existing = (this.app.workspace.getLeavesOfType?.('markdown') || []).find(l => l.view?.file?.path === file.path);
+    if (existing) {
+      if (editing && typeof existing.setViewState === 'function') await existing.setViewState({ type: 'markdown', active: true, state: { file: file.path, mode: 'source' } });
+      await this.app.workspace.revealLeaf?.(existing);
+      return;
+    }
+    await this.app.workspace.getLeaf('tab').openFile(file, editing ? { state: { mode: 'source' } } : undefined);
+  }
+
+  async readFile(path, back = this.route) {
+    await this.commitNavigationState({ route: 'reader', previewPath: path, previousRoute: back });
+  }
+
+  async daily() {
+    if (!this.plugin.runCommand('daily-notes')) throw new Error('请在核心插件中启用日记。');
+  }
+
+  async calendar() {
+    const ws = this.app.workspace, leaf = ws.getLeavesOfType('calendar')[0];
+    if (leaf) {
+      const root = leaf.getRoot?.(), isSide = !!root && (root === ws.rightSplit || root === ws.leftSplit);
+      const parent = leaf.parent, isActiveTab = parent && Array.isArray(parent.children) && typeof parent.currentTab === 'number' ? parent.children[parent.currentTab] === leaf : null;
+      const elVisible = leaf.view?.containerEl ? leaf.view.containerEl.offsetParent !== null : null;
+      const visible = isSide ? (!root.collapsed && (isActiveTab !== null ? isActiveTab : elVisible !== false)) : (elVisible !== false);
+      if (visible) {
+        if (isSide && typeof root.collapse === 'function') { root.collapse(); return; }
+        if (typeof leaf.detach === 'function') { leaf.detach(); return; }
+      }
+      await ws.revealLeaf(leaf);
+      return;
+    }
+    if (!this.plugin.runCommand('calendar:show-calendar-view')) await this.openFile('Calendar.md');
+  }
+
+  async create(kind) {
+    const scopes = kind === 'handbook' ? ['resources', 'snap'] : ['snap'];
+    new CreateNoteModal(this.plugin, kind, async f => {
+      await this.refresh(scopes);
+      await this.openFile(f.path, kind === 'blux');
+    }).open();
+  }
+
+  render() {
+    if (!this.snapshot) return;
+    this.disconnectMapObservers();
+    this.todoMap = null;
+    this.resMap = null;
+    this.ideaMap = null;
+    const isJarvis = ['home', 'todo', 'timeline', 'matrix'].includes(this.route)
+      || Boolean(todoScopeForRoute(this.route))
+      || (this.route === 'handbook' && this.handbookView !== 'list')
+      || (this.route === 'ideas' && this.ideasView !== 'list')
+      || (this.route === 'kgraph' && (this.kgraphView || 'graph') !== 'list');
+    this.contentEl.classList.toggle('is-jarvis', isJarvis);
+    this.feedGeneration++;
+    if (this.renderComponent) this.renderComponent.unload();
+    this.renderComponent = new Component();
+    this.renderComponent.load();
+    this.contentEl.empty();
+
+    const shell = el(this.contentEl, 'div', 'life-shell' + (this.sidebarCollapsed ? ' is-sidebar-collapsed' : ''));
+    this.sidebar(el(shell, 'aside', 'life-sidebar'));
+    const main = el(shell, 'main', 'life-main');
+    const top = el(main, 'header', 'life-topbar');
+    const topLeft = el(top, 'div', 'life-top-left');
+    const toggleSide = btn(topLeft, '', () => {
+      this.sidebarCollapsed = !this.sidebarCollapsed;
+      this.persistCollapsed('sidebar');
+      this.render();
+    }, 'life-btn is-quiet is-small life-sidebar-toggle', this.sidebarCollapsed ? 'panel-left-open' : 'panel-left-close');
+    toggleSide.setAttribute('aria-label', this.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏');
+    toggleSide.title = this.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏';
+    toggleSide.setAttribute('aria-pressed', String(!!this.sidebarCollapsed));
+
+    const scopedRoute = todoScopeForRoute(this.route);
+    const routeLabel = this.route === 'reader' ? '阅读'
+      : this.route === 'day' ? '当天记录'
+      : this.route === 'timeline' ? '时间轴'
+      : scopedRoute ? scopedRoute.boardTitle
+      : NAV.find(n => n[0] === this.route)?.[1] || '首页';
+    const crumb = el(topLeft, 'div', 'life-breadcrumb');
+    const homeCrumb = el(crumb, 'button', 'life-breadcrumb-home', 'Dr.Shi');
+    homeCrumb.type = 'button';
+    homeCrumb.setAttribute('aria-label', '回到首页');
+    homeCrumb.title = '回到首页';
+    homeCrumb.addEventListener('click', () => this.navigate('home'));
+    el(crumb, 'span', '', `　/　${routeLabel}`);
+
+    const actions = el(top, 'div', 'life-top-actions');
+    btn(actions, '日历', () => this.calendar(), 'life-btn is-quiet is-small', 'calendar-days');
+    const refreshBtn = btn(actions, this.refreshState === 'done' ? '已刷新' : '刷新', () => this.manualRefresh(), 'life-btn is-quiet is-small life-refresh-btn' + (this.refreshState === 'spinning' ? ' is-spinning' : this.refreshState === 'done' ? ' is-done' : ''), 'refresh-cw');
+    refreshBtn.setAttribute('aria-busy', String(this.refreshState === 'spinning'));
+
+    const body = el(main, 'div', 'life-body');
+    this.body = body;
+    if (this.route === 'home') this.home(body);
+    else if (this.route === 'todo') this.todo(body);
+    else if (scopedRoute) this.todoScopedBoard(body, scopedRoute.scope);
+    else if (this.route === 'timeline') this.timeline(body);
+    else if (this.route === 'matrix') this.matrix(body);
+    else if (this.route === 'ideas') this.ideas(body);
+    else if (this.route === 'kgraph') this.kgraph(body);
+    else if (this.route === 'collect') this.collectionFeed(body);
+    else if (FEEDS[this.route]) this.feed(body, this.route);
+    else if (JOURNALS[this.route]) this.journalFeed(body, this.route);
+    else if (this.route === 'day') this.dayOverview(body);
+    else if (this.route === 'now') this.now(body);
+    else if (this.route === 'album') this.album(body);
+    else if (this.route === 'system') this.system(body);
+    else if (this.route === 'reader') this.reader(body);
+    else if (COLLECTIONS[this.route]) this.collection(body, this.route);
+    else this.home(body);
+  }
+
+  renderBrandMark(parent, size = 38) {
+    const NS = 'http://www.w3.org/2000/svg', doc = parent.ownerDocument || document;
+    const make = (p, tag, attrs = {}) => {
+      const n = doc.createElementNS ? doc.createElementNS(NS, tag) : doc.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+      p.appendChild(n);
+      return n;
+    };
+    const svg = make(parent, 'svg', { class: 'life-brand-svg', width: size, height: size, viewBox: '0 0 36 36', fill: 'none', 'aria-hidden': 'true' });
+    make(svg, 'path', { d: 'M25.5 6.5 L12.2 6.5 C8.8 6.5 7 9.8 9.2 12.2 L16.8 20 L27.5 11.2 C29.1 9.8 28 6.5 25.5 6.5 Z', class: 'life-mark-top' });
+    make(svg, 'path', { d: 'M10.5 29.5 L23.8 29.5 C27.2 29.5 29 26.2 26.8 23.8 L19.2 16 L8.5 24.8 C6.9 26.2 8 29.5 10.5 29.5 Z', class: 'life-mark-bot' });
+    return svg;
+  }
+
+  sidebar(side) {
+    const brand = el(side, 'button', 'life-brand');
+    brand.type = 'button';
+    brand.setAttribute('aria-label', '回到首页');
+    brand.title = '回到首页';
+    brand.addEventListener('click', () => this.navigate('home'));
+    this.renderBrandMark(el(brand, 'span', 'life-logo'), 24);
+    const word = el(brand, 'span', 'life-brand-word');
+    el(word, 'strong', 'life-brand-name', 'Dr.Shi');
+    el(word, 'em', 'life-brand-sub', 'Life');
+    const nav = el(side, 'nav', 'life-nav');
+    nav.setAttribute('aria-label', '主导航');
+    const openCount = (this.todos || []).filter(t => ['todo', 'doing', 'waiting'].includes(t.status)).length;
+    const ideaCount = this.ideaState?.cards ? (this.ideaState.cards || []).filter(isIdeaLive || (() => true)).length : 0;
+    for (const section of NAV_SECTIONS) {
+      el(nav, 'div', 'life-nav-label', section.label);
+      let subWrap = null;
+      for (const [key, label, symbol, isSub] of section.items) {
+        const parent = isSub ? (subWrap || (subWrap = el(nav, 'div', 'life-nav-sub'))) : (subWrap = null, nav);
+        const active = this.route === key || (key === 'todo' && (this.route === 'timeline' || Boolean(todoScopeForRoute(this.route))));
+        const item = btn(parent, label, () => this.navigate(key), 'life-nav-item' + (isSub ? ' is-sub' : '') + (active ? ' is-active' : ''), symbol);
+        item.dataset.route = key;
+        if (active) item.setAttribute('aria-current', 'page');
+        if (key === 'todo') el(item, 'span', 'life-nav-count', String(openCount));
+        else if (key === 'ideas' && ideaCount > 0) el(item, 'span', 'life-nav-count', String(ideaCount));
+      }
+    }
+    const foot = el(side, 'div', 'life-sidebar-footer');
+    btn(foot, 'Agent 协作', () => {
+      const target = this.app.vault.getAbstractFileByPath('AGENTS.md') ? 'AGENTS.md' : 'Agent/Agent入口.md';
+      return this.openFile(target);
+    }, 'life-nav-item', 'sparkles');
+  }
+
+  heading(body, title, sub) {
+    const h = el(body, 'div', 'life-page-heading');
+    el(h, 'h1', '', title);
+    if (sub) el(h, 'p', '', sub);
+    return h;
+  }
+
+  section(body, title, action, label = '查看全部') {
+    const h = el(body, 'div', 'life-section-heading');
+    el(h, 'h2', '', title);
+    if (action) btn(h, label, action, 'life-link-btn', 'arrow-up-right');
+    return h;
+  }
+
+  panel(parent, title, action, label = '查看全部') {
+    const p = el(parent, 'section', 'life-panel');
+    const h = el(p, 'div', 'life-panel-header');
+    el(h, 'h2', '', title);
+    if (action) btn(h, label, action, 'life-link-btn', 'arrow-up-right');
+    return el(p, 'div', 'life-panel-body');
+  }
+
+  home(body) {
+    body.classList.add('is-home-page');
+    const todos = this.todos || [], open = todos.filter(isOpen), d = new Date();
+    const overdue = open.filter(t => daysUntil(t.due) !== null && daysUntil(t.due) < 0);
+    const soon = open.filter(t => { const x = daysUntil(t.due); return x !== null && x >= 0 && x <= 7; });
+    const mode = this.homeMode || 'scratch';
+    const modeMeta = {
+      scratch: { label: '随手记', icon: 'notebook-pen', placeholder: '记录念头、链接或草稿…' },
+      maxim: { label: '箴言', icon: 'quote', placeholder: '记录句子、作者或出处…' },
+      todo: { label: '待办', icon: 'square-check', placeholder: '输入待办标题（换行可写说明），回车建卡…' },
+      idea: { label: '选题', icon: 'orbit', placeholder: '输入研究问题或选题标题，回车建卡…' },
+      link: { label: '链接', icon: 'link', placeholder: '粘贴链接与标题（支持任意行序，其余首行为标题、后续为内容），回车收藏…' }
+    };
+
+    const hero = el(body, 'section', 'jv-home-hero');
+    const brand = el(hero, 'div', 'jv-fleet-brand');
+    this.renderBrandMark(el(brand, 'span', 'jv-fleet-mark'), 42);
+    const wm = el(brand, 'span', 'jv-fleet-wordmark');
+    el(wm, 'strong', '', 'Dr.Shi');
+    el(wm, 'em', '', 'Life');
+    const hour = d.getHours();
+    const name = this.plugin.private?.displayName || '';
+    el(hero, 'h1', 'jv-fleet-greet', (hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好') + (name ? '，' + name : ''));
+    const liveIdeasCount = (this.ideaState?.cards || []).filter(isIdeaLive || (() => true)).length;
+    const dateBits = [d.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }), `${open.length} 项待办`];
+    if (liveIdeasCount) dateBits.push(`${liveIdeasCount} 个选题`);
+    el(hero, 'div', 'jv-fleet-subline', dateBits.join('　·　'));
+
+    const composer = el(hero, 'form', 'jv-fleet-composer');
+    const tagUI = installTagComposer(composer, 'jv-fleet-input', this.app, {
+      onInput: () => this.plugin.setDraft?.('home-scratch', input.value),
+      onKeydown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); composer.requestSubmit?.() || submitComposer(); } }
+    });
+    const input = tagUI.input;
+    input.rows = 3;
+    input.placeholder = (modeMeta[mode] || modeMeta.scratch).placeholder;
+    input.setAttribute('aria-label', '快速记录');
+    input.value = this.plugin.getDraft?.('home-scratch') || '';
+    tagUI.sync();
+
+    const bar = el(composer, 'div', 'jv-fleet-bar');
+    const leftPills = el(bar, 'div', 'jv-fleet-pills');
+    const modeBtns = {};
+    for (const key of ['scratch', 'maxim', 'todo', 'idea', 'link']) {
+      const info = modeMeta[key];
+      const b = btn(leftPills, info.label, () => {
+        this.homeMode = key;
+        input.placeholder = info.placeholder;
+        for (const [k, node] of Object.entries(modeBtns)) {
+          node.classList.toggle('is-active', k === key);
+          node.setAttribute('aria-pressed', String(k === key));
+        }
+        input.focus();
+      }, 'jv-fleet-pill' + (mode === key ? ' is-active' : ''), info.icon);
+      b.setAttribute('aria-pressed', String(mode === key));
+      modeBtns[key] = b;
+    }
+    btn(leftPills, '今日日记', () => this.daily(), 'jv-fleet-pill is-action', 'pen-line');
+
+    const rightBar = el(bar, 'div', 'jv-fleet-right');
+    if (overdue.length) {
+      btn(rightBar, `${overdue.length} 逾期`, () => this.navigate('matrix'), 'jv-fleet-status is-overdue');
+    } else if (soon.length) {
+      btn(rightBar, `${soon.length} 临近`, () => this.navigate('timeline'), 'jv-fleet-status is-soon');
+    } else {
+      el(rightBar, 'span', 'jv-fleet-date', d.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' }));
+    }
+    const sendBtn = el(rightBar, 'button', 'jv-fleet-send');
+    sendBtn.type = 'submit';
+    sendBtn.setAttribute('aria-label', '保存');
+    sendBtn.title = '保存（Enter 发送，Shift+Enter 换行）';
+    icon(sendBtn, 'arrow-up');
+
+    const submitComposer = async () => {
+      const raw = input.value.trim();
+      const cur = this.homeMode || 'scratch';
+      if (!raw) {
+        if (cur === 'todo') { new TodoCreateModal(this).open(); return; }
+        if (cur === 'idea' && this.ideaState && !this.ideaState._error) {
+          new IdeaCreateModal(this, { primaryBranch: this.ideaState.nodes?.find(n => n.parent === this.ideaState.rootId)?.id || this.ideaState.rootId }).open();
+          return;
+        }
+        input.focus();
+        return;
+      }
+      if (sendBtn.disabled) return;
+      sendBtn.disabled = true;
+      try {
+        if (cur === 'scratch' || cur === 'maxim') {
+          await this.plugin.data.createEntry(cur, raw);
+          input.value = ''; tagUI.sync(); this.plugin.setDraft?.('home-scratch', null);
+          new Notice(cur === 'maxim' ? '已存入箴言' : '已存入随手记');
+          if (cur === 'maxim') { this.homeQuoteIndex = 0; await this.loadHomeQuotes(); if (quoteBtn.isConnected) paintQuote(); }
+        } else if (cur === 'todo') {
+          const lines = raw.split(/\r?\n/), title = lines[0].trim(), detail = lines.slice(1).join('\n').trim();
+          const cat = 'Default';
+          await this.plugin.todos.create({ title, category: cat, detail });
+          input.value = ''; tagUI.sync(); this.plugin.setDraft?.('home-scratch', null);
+          new Notice(`已建待办（${cat}）：${title}`);
+          await this.refresh(['todos']);
+        } else if (cur === 'idea') {
+          if (!this.plugin.ideas) throw new Error('选题库尚未就绪。');
+          const lines = raw.split(/\r?\n/), title = lines[0].trim(), question = lines.slice(1).join('\n').trim();
+          const branch = this.ideaState?.nodes?.find(n => n.parent === this.ideaState.rootId)?.id || this.ideaState?.rootId || 'K0';
+          await this.plugin.ideas.createIdea({ title, primaryBranch: branch, question });
+          input.value = ''; tagUI.sync(); this.plugin.setDraft?.('home-scratch', null);
+          new Notice('已收入选题库：' + title);
+          await this.refresh(['ideas']);
+        } else if (cur === 'link') {
+          if (!this.plugin.collections?.create) throw new Error('信息收集尚未就绪。');
+          const parsed = parseLinkInput(raw);
+          const created = await this.plugin.collections.create(parsed);
+          input.value = ''; tagUI.sync(); this.plugin.setDraft?.('home-scratch', null);
+          new Notice('已收藏链接：' + (created?.title || parsed.title || parsed.url));
+        }
+      } catch (err) { report(err); }
+      finally { sendBtn.disabled = false; }
+    };
+    composer.addEventListener('submit', e => { e.preventDefault(); submitComposer(); });
+
+    const fallbackQuote = '在生活中发现问题，在行动中找到答案。';
+    const quoteBtn = el(hero, 'button', 'jv-home-quote');
+    quoteBtn.type = 'button';
+    quoteBtn.title = '点击切换箴言';
+    const pickRandomIndex = (len, exclude = -1) => {
+      if (len <= 1) return 0;
+      let next = Math.floor(Math.random() * len);
+      if (next === exclude) next = (next + 1 + Math.floor(Math.random() * (len - 1))) % len;
+      return next;
+    };
+    const paintQuote = () => {
+      const list = this.homeQuotes?.length ? this.homeQuotes : [fallbackQuote];
+      if (this.homeQuoteIndex == null || this.homeQuoteIndex < 0 || this.homeQuoteIndex >= list.length) {
+        const prevIdx = this.lastHomeQuote ? list.indexOf(this.lastHomeQuote) : -1;
+        this.homeQuoteIndex = pickRandomIndex(list.length, prevIdx);
+      }
+      this.lastHomeQuote = list[this.homeQuoteIndex];
+      quoteBtn.textContent = this.lastHomeQuote;
+    };
+    paintQuote();
+    quoteBtn.addEventListener('click', () => {
+      const list = this.homeQuotes?.length ? this.homeQuotes : [fallbackQuote];
+      if (list.length > 1) { this.homeQuoteIndex = pickRandomIndex(list.length, this.homeQuoteIndex); paintQuote(); }
+      else this.navigate('maxim');
+    });
+    this.loadHomeQuotes().then(loaded => {
+      if (!quoteBtn.isConnected) return;
+      if (loaded) {
+        const list = this.homeQuotes || [];
+        if (this.homeQuoteIndex == null || this.homeQuoteIndex < 0 || this.homeQuoteIndex >= list.length || this.lastHomeQuote === fallbackQuote) {
+          const prevIdx = this.lastHomeQuote && this.lastHomeQuote !== fallbackQuote ? list.indexOf(this.lastHomeQuote) : -1;
+          this.homeQuoteIndex = pickRandomIndex(list.length, prevIdx);
+        }
+      }
+      paintQuote();
+    }).catch(() => {});
+
+    this.homeHubCards(body, open, overdue);
+  }
+
+  async loadHomeQuotes() {
+    const files = (this.app?.vault?.getMarkdownFiles?.() || []).filter(f => f.path.startsWith('4-Resources/箴言/') && !/\/README\.md$/i.test(f.path)).sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+    if (!files.length || !this.app?.vault?.cachedRead) return false;
+    const quotes = [], seen = new Set();
+    for (const f of files) {
+      try {
+        const raw = await this.app.vault.cachedRead(f);
+        const body = String(raw || '').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').trim();
+        const clean = plainTitle(body.replace(/^[-*+>#\s]+/gm, '')).replace(/\s+/g, ' ').trim();
+        if (clean) {
+          const item = clean.slice(0, 120);
+          if (!seen.has(item)) { seen.add(item); quotes.push(item); }
+        }
+      } catch (_) {}
+    }
+    if (quotes.length) { this.homeQuotes = quotes; return true; }
+    return false;
+  }
+
+  isSncTodo(t) {
+    return TODO_SCOPES.snc.matchTodo(t, this.scopedDomainObj?.('snc'));
+  }
+
+  isBluxTodo(t) {
+    return TODO_SCOPES.blux.matchTodo(t, this.scopedDomainObj?.('blux'));
+  }
+
+  isYelabTodo(t) {
+    return TODO_SCOPES.yelab.matchTodo(t, this.scopedDomainObj?.('yelab'));
+  }
+
+  isZenglabTodo(t) {
+    return TODO_SCOPES.zenglab.matchTodo(t, this.scopedDomainObj?.('zenglab'));
+  }
+
+  isScopedTodo(scope, t) {
+    if (scope === 'snc') return this.isSncTodo(t);
+    if (scope === 'blux') return this.isBluxTodo(t);
+    if (scope === 'yelab') return this.isYelabTodo(t);
+    if (scope === 'zenglab') return this.isZenglabTodo(t);
+    return false;
+  }
+
+  scopedCategoryLabel(scope, cat) {
+    const c = String(cat || '');
+    const cfg = TODO_SCOPES[scope];
+    if (!cfg) return c;
+    if (cfg.exactLabels?.[c]) return cfg.exactLabels[c];
+    return cfg.stripPrefix ? (c.replace(cfg.stripPrefix, '') || c) : c;
+  }
+
+  homeHubCards(body, open, overdue) {
+    const hub = el(body, 'section', 'jv-hub-bento');
+    hub.setAttribute('aria-label', '核心工作台入口');
+    const NS = 'http://www.w3.org/2000/svg';
+    const svgEl = (parent, tag, attrs = {}) => {
+      const doc = parent.ownerDocument || document;
+      const node = doc.createElementNS ? doc.createElementNS(NS, tag) : doc.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+      parent.appendChild(node);
+      return node;
+    };
+    const makeCard = (route, title, symbol, metric, subtitle, buildPreview) => {
+      const card = el(hub, 'button', 'jv-hub-card');
+      card.type = 'button';
+      card.dataset.route = route;
+      card.addEventListener('click', () => this.navigate(route));
+      const stage = el(card, 'div', 'jv-hub-preview');
+      stage.setAttribute('aria-hidden', 'true');
+      buildPreview(stage);
+      const foot = el(card, 'div', 'jv-hub-foot');
+      const top = el(foot, 'div', 'jv-hub-row-head');
+      const left = el(top, 'span', 'jv-hub-title');
+      icon(left, symbol);
+      el(left, 'span', '', title);
+      if (metric) el(top, 'span', 'jv-hub-meta', metric);
+      if (subtitle) el(foot, 'div', 'jv-hub-sub', subtitle);
+      return card;
+    };
+    const renderMiniMatrix = (stage, list) => {
+      const svg = svgEl(stage, 'svg', { class: 'jv-mini-svg jv-mini-matrix', viewBox: '0 0 240 78', preserveAspectRatio: 'xMidYMid meet' });
+      svgEl(svg, 'rect', { x: 1, y: 1, width: 238, height: 76, rx: 8, class: 'jv-mm-frame' });
+      svgEl(svg, 'rect', { x: 120, y: 2, width: 118, height: 37, rx: 4, class: 'jv-mm-hot' });
+      svgEl(svg, 'line', { x1: 120, y1: 6, x2: 120, y2: 72, class: 'jv-mm-axis' });
+      svgEl(svg, 'line', { x1: 6, y1: 39, x2: 234, y2: 39, class: 'jv-mm-axis' });
+      const day = todayISO();
+      for (const t of list.slice(0, 48)) {
+        const cx = Math.round(14 + urgencyOf(t, day) * 212);
+        const cy = Math.round(69 - (importanceOf(t) / 100) * 58);
+        const lbl = this.mapLabel?.(t);
+        const tone = dueTone(t.due);
+        svgEl(svg, 'circle', {
+          cx, cy, r: tone === 'is-overdue' ? 3.5 : 2.8,
+          class: 'jv-thumb-dot ' + tone,
+          fill: lbl?.color || 'var(--life-olive)'
+        });
+      }
+    };
+    const renderMiniTree = (stage, branches) => {
+      const svg = svgEl(stage, 'svg', { class: 'jv-mini-svg jv-mini-tree', viewBox: '0 0 240 78', preserveAspectRatio: 'xMidYMid meet' });
+      const list = branches.slice(0, 6);
+      const left = [], right = [];
+      list.forEach((b, i) => (i % 2 === 0 ? right : left).push(b));
+      const drawSide = (items, dir) => {
+        const n = items.length;
+        if (!n) return;
+        const span = n === 1 ? 0 : n === 2 ? 30 : 44;
+        items.forEach((b, i) => {
+          const y = n === 1 ? 39 : (39 - span / 2 + (span / (n - 1)) * i);
+          const c = b.color || '#8ccfb0';
+          const x0 = 120 + dir * 14, x1 = 120 + dir * 44, cx1 = 120 + dir * 28, cx2 = 120 + dir * 30;
+          svgEl(svg, 'path', { d: `M${x0} 39 C${cx1} 39 ${cx2} ${y.toFixed(1)} ${x1} ${y.toFixed(1)}`, stroke: c, 'stroke-width': 1.5, 'stroke-opacity': 0.75, fill: 'none', 'stroke-linecap': 'round' });
+          const px = dir > 0 ? x1 : x1 - 34;
+          svgEl(svg, 'rect', { x: px, y: (y - 5).toFixed(1), width: 34, height: 10, rx: 4.5, fill: c, 'fill-opacity': 0.88 });
+          const twigs = Math.max(n === 1 ? 2 : 1, Math.min(3, Math.ceil((b.count || 1) / 2)));
+          const tSpan = twigs === 1 ? 0 : twigs === 2 ? 10 : 14;
+          for (let j = 0; j < twigs; j++) {
+            const ty = twigs === 1 ? y : (y - tSpan / 2 + (tSpan / (twigs - 1)) * j);
+            const tx0 = dir > 0 ? px + 34 : px;
+            const len = 18 + ((i + j) % 2) * 10;
+            const tx1 = tx0 + dir * len;
+            svgEl(svg, 'path', { d: `M${tx0} ${y.toFixed(1)} C${tx0 + dir * 7} ${y.toFixed(1)} ${tx0 + dir * 7} ${ty.toFixed(1)} ${tx1} ${ty.toFixed(1)}`, stroke: c, 'stroke-width': 1.3, 'stroke-opacity': 0.52, fill: 'none', 'stroke-linecap': 'round' });
+          }
+        });
+      };
+      drawSide(left, -1);
+      drawSide(right, 1);
+      svgEl(svg, 'rect', { x: 106, y: 31, width: 28, height: 16, rx: 5.5, class: 'jv-mt-root' });
+      svgEl(svg, 'circle', { cx: 120, cy: 39, r: 2.3, class: 'jv-mt-dot' });
+    };
+    const scopedBranches = (scope, items, palette) => {
+      const counts = new Map();
+      for (const t of items) counts.set(t.category, (counts.get(t.category) || 0) + 1);
+      const list = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN')).map(([cat, count]) => ({
+        name: this.mapAlias('category:' + cat, this.scopedCategoryLabel(scope, cat)),
+        count
+      }));
+      const domId = this.scopedDomainObj(scope)?.id || TODO_SCOPES[scope]?.fallbackDomainId;
+      if (domId) {
+        for (const n of this.mapNotesUnder('domain', domId)) {
+          list.push({ name: n.text, count: this.mapNotesUnder('note', n.id).length + 1 });
+        }
+      }
+      return list.map((b, i) => ({ ...b, color: palette[i % palette.length] }));
+    };
+    const subNames = list => list.slice(0, 3).map(b => b.name).join(' · ');
+    const makeScopedCard = scope => {
+      const cfg = TODO_SCOPES[scope];
+      const scopedOpen = open.filter(t => this.isScopedTodo(scope, t));
+      const branches = scopedBranches(scope, scopedOpen, cfg.cardPalette);
+      makeCard(cfg.route, cfg.title, cfg.icon, String(scopedOpen.length), subNames(branches) || cfg.subtitle, stage => renderMiniTree(stage, branches));
+    };
+
+    const dueSub = overdue.length ? `${overdue.length} 逾期 · 紧要优先` : '按重要性与紧迫度分布';
+    const domainColors = { academic: '#f5a46c', research: '#8ccfb0', blux: '#f07774', life: '#79c6c9', systems: '#b7a3e0' };
+    const todoBranches = this.allDomains().map(d => ({
+      name: this.mapAlias('domain:' + d.id, d.name),
+      color: d.color || domainColors[d.id] || '#9fc08a',
+      count: open.filter(t => t.domain === d.id).length
+    })).filter(b => b.count > 0 || this.allDomains().length <= 5);
+    const resGroups = this.resourceMap?.groups || [];
+    const resNodes = this.resourceMap?.nodes || [];
+    const boundCount = resNodes.filter(n => !!n.manual).length;
+    const resBranches = resGroups.map((g, i) => ({
+      name: g.name,
+      color: g.color || (RESOURCE_PALETTE || [])[i % 8] || '#8ccfb0',
+      count: resNodes.filter(n => n.parent?.kind === 'group' && n.parent.key === g.id).length || 1
+    }));
+    const ideaNodes = this.ideaState?.nodes || [], ideaRoot = this.ideaState?.rootId || 'K0', ideaCards = this.ideaState?.cards || [];
+    const liveIdeas = ideaCards.filter(isIdeaLive || (() => true));
+    const l1 = ideaNodes.filter(n => n.parent === ideaRoot);
+    const subOf = id => {
+      const out = new Set([id]);
+      let g = true;
+      while (g) { g = false; for (const n of ideaNodes) if (out.has(n.parent) && !out.has(n.id)) { out.add(n.id); g = true; } }
+      return out;
+    };
+    const ideaBranches = l1.map((b, i) => {
+      const set = subOf(b.id);
+      return { name: b.title, color: this.ideaState?.colors?.[b.id] || (IDEA_PALETTE || [])[i % 8] || '#8ccfb0', count: liveIdeas.filter(c => set.has(c.primaryBranch)).length || 1 };
+    });
+
+    // 4×2 独立卡片网格（无配对包裹容器），保持原有 6 张卡片相对位置：第一行 [四象限, SnC, 手册, YeLab]，第二行 [待办看板, Blux, 选题库, ZengLab]
+    makeCard('matrix', '待办四象限', 'crosshair', String(open.length), dueSub, stage => renderMiniMatrix(stage, open));
+    makeScopedCard('snc');
+    makeCard('handbook', '手册', 'library', resNodes.length ? `${boundCount}/${resNodes.length}` : '', subNames(resBranches) || '资源与调用手册', stage => renderMiniTree(stage, resBranches));
+    makeScopedCard('yelab');
+    makeCard('todo', '待办看板', 'layout-grid', String(open.length), subNames(todoBranches) || '全部领域', stage => renderMiniTree(stage, todoBranches));
+    makeScopedCard('blux');
+    makeCard('ideas', '选题库', 'orbit', liveIdeas.length ? String(liveIdeas.length) : '', subNames(ideaBranches) || '研究问题与想法', stage => renderMiniTree(stage, ideaBranches));
+    makeScopedCard('zenglab');
+  }
 }
+
+Object.assign(LifeView.prototype, __todoViewMethods, __knowledgeViewMethods, ...(typeof __kgraphViewMethods !== 'undefined' ? [__kgraphViewMethods] : []), __feedViewMethods);
 
 class LifeSettings extends PluginSettingTab {
- constructor(app,plugin){super(app,plugin);this.plugin=plugin;}
- display(){const c=this.containerEl;c.empty();el(c,'h2','','Dr.Shi Life');el(c,'p','','首页直接连接现有笔记。待办卡片独立保存，产出自动归入对应主题。');new Setting(c).setName('启动时打开 Life').setDesc('保留当前其他标签页；Homepage 插件也可调用“打开人生管理首页”命令。').addToggle(t=>t.setValue(this.plugin.settings.openOnStartup).onChange(async v=>{this.plugin.settings.openOnStartup=v;await this.plugin.saveState();}));new Setting(c).setName('日历点击展示当天三类记录').setDesc('日历圆点仍只来自日常日记；关闭后恢复 Calendar 原本的日期点击行为。').addToggle(t=>t.setValue(this.plugin.settings.calendarDayOverview).onChange(async value=>{this.plugin.settings.calendarDayOverview=value;await this.plugin.saveState();this.plugin.bindCalendar();}));new Setting(c).setName('自动整理图片到相册文件夹').setDesc('无引用图片移入相册，待核对图片单独存放；被引用后移回附件目录。保留迁移记录，不删除文件。').addToggle(t=>t.setValue(!!this.plugin.settings.physicalAlbums).onChange(async value=>{this.plugin.settings.physicalAlbums=value;await this.plugin.saveState();if(value)this.plugin.queueImageOrganization();else clearTimeout(this.plugin.imageOrganizationTimer);}));new Setting(c).setName('打开人生管理首页').addButton(b=>b.setButtonText('打开').onClick(()=>this.plugin.activate()));}
+  constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
+  display() {
+    const c = this.containerEl;
+    c.empty();
+    el(c, 'h2', '', 'Dr.Shi Life');
+    new Setting(c)
+      .setName('启动时打开首页')
+      .setDesc('启动 Obsidian 后自动打开 Life 工作台。')
+      .addToggle(t => t.setValue(this.plugin.settings.openOnStartup).onChange(async v => {
+        this.plugin.settings.openOnStartup = v;
+        await this.plugin.saveState();
+      }));
+    new Setting(c)
+      .setName('日历点击展示当天三类记录')
+      .setDesc('关闭后恢复 Calendar 原有点击行为。')
+      .addToggle(t => t.setValue(this.plugin.settings.calendarDayOverview).onChange(async value => {
+        this.plugin.settings.calendarDayOverview = value;
+        await this.plugin.saveState();
+        this.plugin.bindCalendar();
+      }));
+    new Setting(c)
+      .setName('自动整理图片到相册文件夹')
+      .setDesc('无引用图片移入相册，被引用后移回附件目录。')
+      .addToggle(t => t.setValue(!!this.plugin.settings.physicalAlbums).onChange(async value => {
+        this.plugin.settings.physicalAlbums = value;
+        await this.plugin.saveState();
+        if (value) this.plugin.queueImageOrganization();
+        else clearTimeout(this.plugin.imageOrganizationTimer);
+      }));
+    new Setting(c)
+      .setName('打开人生管理首页')
+      .addButton(b => b.setButtonText('打开').onClick(() => this.plugin.activate()));
+  }
 }
+
 module.exports = class DrShiLife extends Plugin {
- async onload(){this.imageDisposed=false;this.settings=Object.assign({openOnStartup:true,drafts:{},calendarDayOverview:true,physicalAlbums:false,imageNotes:{}},await this.loadData());this.settings.drafts=this.settings.drafts||{};this.settings.imageNotes=this.settings.imageNotes||{};this.private={...PRIVATE_DEFAULTS};try{const raw=await this.app.vault.adapter.read((this.manifest?.dir||this.app.vault.configDir+'/plugins/dr-shi-life')+'/private.json');Object.assign(this.private,JSON.parse(raw));}catch(_){}this.data=new LifeData(this.app);this.todos=new TodoData(this.app);this.collections=new CollectionData(this.app);this.images=new ImageData(this.app);this.settings.imageMoveLedger=this.settings.imageMoveLedger||[];this.organizer=new ImageOrganizer(this.app,{ledger:this.settings.imageMoveLedger,saveLedger:()=>this.saveState(),attachmentRoot:"a"});this.journals=new JournalData(this.app,{legacyPhd:this.private.legacyPhdPath,getDailySettings:()=>this.app.internalPlugins?.plugins?.['daily-notes']?.instance?.options||{folder:'日志',format:'YYYY/MM/YYYY-MM-DD',template:'Obsidian/日记模板'},formatDate:(date,format)=>window.moment(date,'YYYY-MM-DD',true).format(format)});this.calendarBindings=new Map();this.diaryBridges=new Map();this.registerView(VIEW,leaf=>new LifeView(leaf,this));this.addCommand({id:'open',name:'打开人生管理首页',callback:()=>this.activate()});this.addCommand({id:'scratch',name:'随手记：随便记点什么',callback:()=>this.activate('scratch')});this.addCommand({id:'collect',name:'信息收集：保存文章与网页',callback:()=>this.activate('collect')});this.addCommand({id:'maxim',name:'箴言：记下一句话',callback:()=>this.activate('maxim')});this.addCommand({id:'organize-images',name:'整理图片到相册文件夹',callback:()=>this.organizeImages(true).catch(report)});this.addCommand({id:'album',name:'打开相册与图片附件',callback:()=>this.activate('album')});this.addCommand({id:'reading',name:'打开读书笔记',callback:()=>this.activate('reading')});for(const kind of ['journal','phd','love'])this.addCommand({id:kind,name:'打开'+JOURNALS[kind].title,callback:()=>this.activate(kind)});this.addCommand({id:'day',name:'查看今天的三类记录',callback:()=>this.activateDay(localDay())});this.addRibbonIcon('compass','Dr.Shi · Life',()=>this.activate());this.addSettingTab(new LifeSettings(this.app,this));this.registerObsidianProtocolHandler('dr-shi-life',params=>{if(params.section==='day'){this.activateDay(validDay(params.date)?params.date:localDay()).catch(report);}else this.activate(NAV.some(n=>n[0]===params.section)?params.section:'home').catch(report);});this.registerMarkdownCodeBlockProcessor('dr-shi-life',(_source,element)=>{const box=el(element,'div','life-modal');el(box,'h2','','Dr.Shi · Life');el(box,'p','','打开你的任务、日记、写作与项目工作台。');btn(box,'打开人生管理系统',()=>this.activate(),'life-btn is-primary','compass');});this.installJournalIntegration();this.registerEvent(this.app.metadataCache.on('resolved',()=>{this.queueImageOrganization();for(const leaf of this.app.workspace.getLeavesOfType(VIEW)){if(leaf.view?.route==='album')leaf.view.scheduleRefresh();}}));this.app.workspace.onLayoutReady(()=>{this.queueJournalIntegration();this.queueImageOrganization();if(this.settings.openOnStartup)this.activate().catch(report);});}
+  async onload() {
+    this.imageDisposed = false;
+    this.settings = Object.assign({
+      openOnStartup: true,
+      drafts: {},
+      calendarDayOverview: true,
+      physicalAlbums: false,
+      imageNotes: {},
+      todoCollapsed: [],
+      resourceCollapsed: [],
+      ideaCollapsed: [],
+      sidebarCollapsed: false,
+      doneRetention: { scopes: {}, doneAt: {} }
+    }, await this.loadData());
+    this.settings.drafts = this.settings.drafts || {};
+    this.settings.imageNotes = this.settings.imageNotes || {};
+    this.settings.todoCollapsed = Array.isArray(this.settings.todoCollapsed) ? this.settings.todoCollapsed.filter(v => typeof v === 'string' && v) : [];
+    this.settings.resourceCollapsed = Array.isArray(this.settings.resourceCollapsed) ? this.settings.resourceCollapsed.filter(v => typeof v === 'string' && v) : [];
+    this.settings.ideaCollapsed = Array.isArray(this.settings.ideaCollapsed) ? this.settings.ideaCollapsed.filter(v => typeof v === 'string' && v) : [];
+    this.settings.sidebarCollapsed = Boolean(this.settings.sidebarCollapsed);
 
+    this.private = { ...PRIVATE_DEFAULTS };
+    try {
+      const raw = await this.app.vault.adapter.read((this.manifest?.dir || this.app.vault.configDir + '/plugins/dr-shi-life') + '/private.json');
+      Object.assign(this.private, JSON.parse(raw));
+    } catch (_) {}
 
+    this.data = new LifeData(this.app);
+    this.todos = new TodoData(this.app, { includeBlux: true, bluxRoot: this.private.bluxVaultPath || undefined });
+    this.resources = ResourceData ? new ResourceData(this.app) : null;
+    this.ideas = IdeaData ? new IdeaData(this.app) : null;
+    this.kgraph = KnowledgeGraphData ? new KnowledgeGraphData(this.app) : null;
+    this.collections = new CollectionData(this.app);
+    this.images = new ImageData(this.app);
+    this.settings.imageMoveLedger = this.settings.imageMoveLedger || [];
+    this.organizer = new ImageOrganizer(this.app, { ledger: this.settings.imageMoveLedger, saveLedger: () => this.saveState(), attachmentRoot: 'a' });
+    this.journals = new JournalData(this.app, {
+      legacyPhd: this.private.legacyPhdPath,
+      getDailySettings: () => this.app.internalPlugins?.plugins?.['daily-notes']?.instance?.options || { folder: '日志', format: 'YYYY/MM/YYYY-MM-DD', template: 'Obsidian/日记模板' },
+      formatDate: (date, format) => window.moment(date, 'YYYY-MM-DD', true).format(format)
+    });
+    this.calendarBindings = new Map();
+    this.diaryBridges = new Map();
 
- queueImageOrganization(delay=35000){
-  if(!this.settings?.physicalAlbums||this.imageDisposed||this.imageOrganizing)return;
-  clearTimeout(this.imageOrganizationTimer);this.imageOrganizationTimer=setTimeout(()=>{
-   // 图片整理要读全库，跑起来会卡；正在用待办三视图（最近一分钟有操作）就往后推。
-   const busy=this.app.workspace.getLeavesOfType(VIEW).some(l=>['todo','timeline','matrix'].includes(l.view?.route)&&Date.now()-(l.view?.lastInteraction||0)<60000);
-   if(busy)return this.queueImageOrganization(60000);this.organizeImages(false).catch(report);},delay);
- }
- saveImageProgress(){if(this.imageProgressSave)return this.imageProgressSave;this.imageProgressSave=this.saveState().catch(report).finally(()=>{this.imageProgressSave=null;});return this.imageProgressSave;}
- paintImageOrganization(){for(const leaf of this.app.workspace.getLeavesOfType(VIEW))leaf.view?.updateImageOrganizationStatus?.();}
- async organizeImages(explicit=false){
-  if(this.imageOrganizing)return this.imageOrganizing;if(!explicit&&!this.settings.physicalAlbums)return;
-  clearTimeout(this.imageOrganizationTimer);
-  const previous=this.settings.imageOrganizeStatus||{};
-  this.imageOrganizing=(async()=>{
-   if(explicit){this.settings.physicalAlbums=true;await this.saveState();}
-   const start=Date.now();this.settings.imageOrganizeStatus={phase:'scanning',done:0,total:0,updated:new Date().toISOString(),lastMovedCount:previous.lastMovedCount,lastMovedAt:previous.lastMovedAt};this.paintImageOrganization();
-   try{
-    const config=JSON.parse(await this.app.vault.adapter.read(this.app.vault.configDir+'/app.json'));if(config.alwaysUpdateLinks!==true)throw Error('需要先在 Obsidian 设置中开启“自动更新内部链接”，才能移动图片。');
-    await this.organizer.reconcile();
-    const scan=await this.scanImages(p=>{if(this.imageDisposed)return;Object.assign(this.settings.imageOrganizeStatus,p,{phase:'scanning'});this.paintImageOrganization();});
-    if(this.imageDisposed)throw Error('应用正在重新加载，尚未开始的移动已取消。');
-    for(const dir of ['相册','相册/待核对'])if(!this.app.vault.getAbstractFileByPath(dir)){try{await this.app.vault.createFolder(dir);}catch(err){if(!this.app.vault.getAbstractFileByPath(dir))throw err;}}
-    let lastSave=0;const result=await this.organizer.organize(scan,{includeRecent:explicit,shouldStop:()=>this.imageDisposed,onprogress:p=>{Object.assign(this.settings.imageOrganizeStatus,p,{phase:'moving',updated:new Date().toISOString()});if(Date.now()-lastSave>10000||p.done===p.total){lastSave=Date.now();this.saveImageProgress();}this.paintImageOrganization();}});
-    const warnings=result.moved.filter(item=>item.warning).map(item=>({path:item.to,message:'图片已移动，但链接更新返回异常，请核对引用。'}));
-    this.settings.imageOrganizeStatus={phase:result.errors.length||warnings.length?'partial':'complete',warnings,warningCount:warnings.length,done:result.moved.length+result.skipped.length+result.errors.length,total:result.moved.length+result.skipped.length+result.errors.length,movedCount:result.moved.length,errorCount:result.errors.length,errors:capList(result.errors),skipped:capList(result.skipped),skippedTotal:result.skipped.length,elapsedMs:Date.now()-start,updated:new Date().toISOString(),lastMovedCount:result.moved.length||previous.lastMovedCount,lastMovedAt:result.moved.length?new Date().toISOString():previous.lastMovedAt};await this.saveState();
-    if(explicit||result.moved.length||result.errors.length)new Notice('图片整理：已移动 '+result.moved.length+' 张'+(result.errors.length?'，'+result.errors.length+' 项待处理':''));return result;
-   }catch(err){this.settings.imageOrganizeStatus={phase:'failed',message:err.message,updated:new Date().toISOString(),lastMovedCount:previous.lastMovedCount,lastMovedAt:previous.lastMovedAt};await this.saveState();throw err;}
-  })();
-  try{return await this.imageOrganizing;}finally{this.imageOrganizing=null;this.paintImageOrganization();for(const leaf of this.app.workspace.getLeavesOfType(VIEW))if(leaf.view?.route==='album')leaf.view.scheduleRefresh();}
- }
- async scanImages(listener){
-  this.imageListeners=this.imageListeners||new Set();if(listener)this.imageListeners.add(listener);
-  if(!this.imageScanPromise){let lastSaved=0;this.imageScanPromise=this.images.scan({onscan:p=>{if(this.imageDisposed)return;this.imageScanProgress=p;for(const fn of this.imageListeners){try{fn(p);}catch{}}if(Date.now()-lastSaved>10000||p.done===p.total){lastSaved=Date.now();this.settings.imageScanStatus={phase:'checking',...p,updated:new Date().toISOString()};this.saveImageProgress();}}}).then(result=>{if(this.imageDisposed)return result;this.settings.imageScanStatus={phase:result.complete?'complete':'partial',done:result.scanned,total:result.total,images:result.images.length,errors:capList(result.errors),errorTotal:result.errors.length,updated:new Date().toISOString()};this.saveState().catch(report);return result;}).catch(err=>{if(this.imageDisposed)throw err;this.settings.imageScanStatus={phase:'failed',message:err.message,updated:new Date().toISOString()};this.saveState().catch(report);throw err;}).finally(()=>{this.imageScanPromise=null;});}
-  if(listener&&this.imageScanProgress)listener(this.imageScanProgress);
-  try{return await this.imageScanPromise;}finally{if(listener)this.imageListeners.delete(listener);}
- }
- async activateDay(date){if(!validDay(date))throw Error('无效日期。');await this.activate('day');const leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(leaf?.view instanceof LifeView)leaf.view.openDay(date);}
- installJournalIntegration(){this.registerEvent(this.app.workspace.on('layout-change',()=>this.queueJournalIntegration()));this.registerEvent(this.app.workspace.on('file-open',()=>this.queueJournalIntegration()));this.registerEvent(this.app.workspace.on('calendar:open',()=>this.queueJournalIntegration()));for(const event of ['create','modify','delete','rename'])this.registerEvent(this.app.vault.on(event,(file,oldPath)=>{this.journals.invalidate(file?.path);this.images.invalidate(file?.path);if(oldPath)this.images.invalidate(oldPath);if(oldPath)this.journals.invalidate(oldPath);const changed=file?.path||oldPath||'',ownTodo=/^(?:待办|SnC\/待办)\//.test(changed);if(!ownTodo&&/\.(?:md|canvas|base|html?|css|png|jpe?g|gif|webp|svg|bmp|tiff?|avif|heic)$/i.test(changed))this.queueImageOrganization();this.queueJournalIntegration();}));}
- queueJournalIntegration(){clearTimeout(this.journalIntegrationTimer);this.journalIntegrationTimer=setTimeout(()=>{this.bindCalendar();this.refreshDiaryBridges();},100);}
- bindCalendar(){const leaves=this.app.workspace.getLeavesOfType('calendar');const live=new Set(leaves.map(l=>l.view));for(const view of this.calendarBindings.keys())if(!live.has(view))this.calendarBindings.delete(view);for(const leaf of leaves){const view=leaf.view,cal=view.calendar;if(!cal?.$set||typeof view.openOrCreateDailyNote!=='function')continue;const existing=this.calendarBindings.get(view);if(existing?.calendar===cal){if(!this.settings.calendarDayOverview){cal.$set({onClickDay:existing.original});this.calendarBindings.delete(view);}continue;}if(!this.settings.calendarDayOverview)continue;const original=view.openOrCreateDailyNote;const handler=(date,inNewSplit)=>{if(inNewSplit)return original.call(view,date,inNewSplit);const day=date?.format?.('YYYY-MM-DD');if(validDay(day))this.activateDay(day).catch(report);else original.call(view,date,inNewSplit);};cal.$set({onClickDay:handler});this.calendarBindings.set(view,{calendar:cal,original});}}
- refreshDiaryBridges(){const leaves=this.app.workspace.getLeavesOfType('markdown');const live=new Set(leaves.map(l=>l.view));for(const [view,node] of this.diaryBridges){if(!live.has(view)){node.remove();this.diaryBridges.delete(view);}}for(const leaf of leaves){const view=leaf.view,file=view.file;const date=file?.path.startsWith('日志/')?journalDateFromFile(file):null;let node=this.diaryBridges.get(view);if(!date){if(node){node.remove();this.diaryBridges.delete(view);}continue;}if(node?.dataset.path===file.path&&node.isConnected)continue;if(node)node.remove();node=el(view.contentEl,'div','life-journal-bridge');node.dataset.path=file.path;node.setAttribute('aria-label','同一天的日记快捷入口');el(node,'span','',date);btn(node,'当天三类记录',()=>this.activateDay(date),'life-btn is-quiet is-small','calendar-days');btn(node,'读博日记',()=>this.activate('phd'),'life-btn is-quiet is-small','graduation-cap');btn(node,'恋爱日记',()=>this.activate('love'),'life-btn is-quiet is-small','heart');view.contentEl.prepend(node);this.diaryBridges.set(view,node);}}
+    this.registerView(VIEW, leaf => new LifeView(leaf, this));
+    this.addCommand({ id: 'open', name: '打开人生管理首页', callback: () => this.activate() });
+    this.addCommand({ id: 'matrix', name: '打开待办四象限', callback: () => this.activate('matrix') });
+    this.addCommand({ id: 'todo', name: '打开待办看板', callback: () => this.activate('todo') });
+    for (const sc of TODO_SCOPE_LIST) this.addCommand({ id: sc.route, name: `打开 ${sc.title} 待办导图`, callback: () => this.activate(sc.route) });
+    this.addCommand({ id: 'handbook', name: '打开手册', callback: () => this.activate('handbook') });
+    this.addCommand({ id: 'ideas', name: '打开选题库', callback: () => this.activate('ideas') });
+    this.addCommand({ id: 'kgraph', name: '打开知识图谱', callback: () => this.activate('kgraph') });
+    this.addCommand({ id: 'scratch', name: '随手记：随便记点什么', callback: () => this.activate('scratch') });
+    this.addCommand({ id: 'collect', name: '信息收集：保存文章与网页', callback: () => this.activate('collect') });
+    this.addCommand({ id: 'maxim', name: '箴言：记下一句话', callback: () => this.activate('maxim') });
+    this.addCommand({ id: 'organize-images', name: '整理图片到相册文件夹', callback: () => this.organizeImages(true).catch(report) });
+    this.addCommand({ id: 'album', name: '打开相册与图片附件', callback: () => this.activate('album') });
+    this.addCommand({ id: 'reading', name: '打开读书日记', callback: () => this.activate('reading') });
+    for (const kind of ['journal', 'phd', 'love']) this.addCommand({ id: kind, name: '打开' + JOURNALS[kind].title, callback: () => this.activate(kind) });
+    this.addCommand({ id: 'day', name: '查看今天的三类记录', callback: () => this.activateDay(localDay()) });
+    this.addRibbonIcon('compass', 'Dr.Shi · Life', () => this.activate());
+    this.addSettingTab(new LifeSettings(this.app, this));
 
- runCommand(id){const command=this.app.commands?.commands?.[id];if(!command)return false;return this.app.commands.executeCommandById(id);}
- getDraft(key){return this.settings.drafts[key];}
- setDraft(key,value){if(value===null||value==='')delete this.settings.drafts[key];else this.settings.drafts[key]=value;clearTimeout(this.draftTimer);this.draftTimer=setTimeout(()=>this.saveState().catch(report),300);}
- saveState(){clearTimeout(this.draftTimer);this.saveQueue=(this.saveQueue||Promise.resolve()).catch(()=>{}).then(()=>this.saveData(this.settings));return this.saveQueue;}
- async activate(route="home"){if(this.opening)return this.opening;this.opening=(async()=>{let leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(!leaf){leaf=this.app.workspace.getLeaf('tab');await leaf.setViewState({type:VIEW,active:true});}await this.app.workspace.revealLeaf(leaf);if(leaf.view instanceof LifeView && leaf.view.snapshot) leaf.view.navigate(route);})();try{await this.opening;}finally{this.opening=null;}}
- onunload(){this.imageDisposed=true;clearTimeout(this.imageOrganizationTimer);clearTimeout(this.journalIntegrationTimer);for(const [view,b] of this.calendarBindings||[]){try{if(view.calendar===b.calendar)b.calendar.$set({onClickDay:b.original});}catch{}}for(const node of this.diaryBridges?.values()||[])node.remove();this.journals?.invalidate();this.images?.invalidate();clearTimeout(this.draftTimer);this.saveState().catch(report);this.app.workspace.detachLeavesOfType(VIEW);}
+    this.registerObsidianProtocolHandler('dr-shi-life', params => {
+      if (params.section === 'day') {
+        this.activateDay(validDay(params.date) ? params.date : localDay()).catch(report);
+      } else {
+        this.activate(NAV.some(n => n[0] === params.section) || todoScopeForRoute(params.section) || params.section === 'timeline' ? params.section : 'home').catch(report);
+      }
+    });
+
+    this.registerMarkdownCodeBlockProcessor('dr-shi-life', (_source, element) => {
+      const box = el(element, 'div', 'life-modal');
+      el(box, 'h2', '', 'Dr.Shi · Life');
+      btn(box, '打开首页', () => this.activate(), 'life-btn is-primary', 'compass');
+    });
+
+    if (renderInlineMindmap) {
+      for (const lang of ['xmind', 'mindmap']) {
+        this.registerMarkdownCodeBlockProcessor(lang, (source, element, ctx) => {
+          const handle = renderInlineMindmap({ plugin: this, app: this.app, source, container: element, ctx, setIcon, Notice });
+          if (ctx?.addChild && handle?.cleanup) {
+            const Base = MarkdownRenderChild || Component;
+            if (Base) {
+              const child = new Base(element);
+              child.onunload = () => handle.cleanup();
+              ctx.addChild(child);
+            }
+          }
+        });
+      }
+    }
+
+    this.installJournalIntegration();
+    this.installLocalHtmlLinks();
+    this.registerEvent(this.app.metadataCache.on('resolved', () => {
+      this.queueImageOrganization();
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) {
+        if (leaf.view?.route === 'album') leaf.view.scheduleRefresh(['snap']);
+      }
+    }));
+    this.app.workspace.onLayoutReady(() => {
+      this.queueJournalIntegration();
+      this.queueImageOrganization();
+      if (this.settings.openOnStartup) this.activate().catch(report);
+    });
+  }
+
+  queueImageOrganization(delay = 35000) {
+    if (!this.settings?.physicalAlbums || this.imageDisposed || this.imageOrganizing) return;
+    clearTimeout(this.imageOrganizationTimer);
+    this.imageOrganizationTimer = setTimeout(() => {
+      const busy = this.app.workspace.getLeavesOfType(VIEW).some(l => (['todo', 'timeline', 'matrix'].includes(l.view?.route) || Boolean(todoScopeForRoute(l.view?.route)) || (l.view?.route === 'handbook' && l.view?.handbookView !== 'list') || (l.view?.route === 'ideas' && l.view?.ideasView !== 'list')) && Date.now() - (l.view?.lastInteraction || 0) < 60000);
+      if (busy) return this.queueImageOrganization(60000);
+      this.organizeImages(false).catch(report);
+    }, delay);
+  }
+
+  saveImageProgress() {
+    if (this.imageProgressSave) return this.imageProgressSave;
+    this.imageProgressSave = this.saveState().catch(report).finally(() => { this.imageProgressSave = null; });
+    return this.imageProgressSave;
+  }
+
+  paintImageOrganization() {
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) leaf.view?.updateImageOrganizationStatus?.();
+  }
+
+  async organizeImages(explicit = false) {
+    if (this.imageOrganizing) return this.imageOrganizing;
+    if (!explicit && !this.settings.physicalAlbums) return;
+    clearTimeout(this.imageOrganizationTimer);
+    const previous = this.settings.imageOrganizeStatus || {};
+    this.imageOrganizing = (async () => {
+      if (explicit) { this.settings.physicalAlbums = true; await this.saveState(); }
+      const start = Date.now();
+      this.settings.imageOrganizeStatus = { phase: 'scanning', done: 0, total: 0, updated: new Date().toISOString(), lastMovedCount: previous.lastMovedCount, lastMovedAt: previous.lastMovedAt };
+      this.paintImageOrganization();
+      try {
+        const config = JSON.parse(await this.app.vault.adapter.read(this.app.vault.configDir + '/app.json'));
+        if (config.alwaysUpdateLinks !== true) throw Error('需要先在 Obsidian 设置中开启“自动更新内部链接”，才能移动图片。');
+        await this.organizer.reconcile();
+        const scan = await this.scanImages(p => {
+          if (this.imageDisposed) return;
+          Object.assign(this.settings.imageOrganizeStatus, p, { phase: 'scanning' });
+          this.paintImageOrganization();
+        });
+        if (this.imageDisposed) throw Error('应用正在重新加载，尚未开始的移动已取消。');
+        for (const dir of ['相册', '相册/待核对']) {
+          if (!this.app.vault.getAbstractFileByPath(dir)) {
+            try { await this.app.vault.createFolder(dir); }
+            catch (err) { if (!this.app.vault.getAbstractFileByPath(dir)) throw err; }
+          }
+        }
+        let lastSave = 0;
+        const result = await this.organizer.organize(scan, {
+          includeRecent: explicit,
+          shouldStop: () => this.imageDisposed,
+          onprogress: p => {
+            Object.assign(this.settings.imageOrganizeStatus, p, { phase: 'moving', updated: new Date().toISOString() });
+            if (Date.now() - lastSave > 10000 || p.done === p.total) { lastSave = Date.now(); this.saveImageProgress(); }
+            this.paintImageOrganization();
+          }
+        });
+        const warnings = result.moved.filter(item => item.warning).map(item => ({ path: item.to, message: '图片已移动，但链接更新返回异常，请核对引用。' }));
+        this.settings.imageOrganizeStatus = {
+          phase: result.errors.length || warnings.length ? 'partial' : 'complete',
+          warnings, warningCount: warnings.length,
+          done: result.moved.length + result.skipped.length + result.errors.length,
+          total: result.moved.length + result.skipped.length + result.errors.length,
+          movedCount: result.moved.length, errorCount: result.errors.length,
+          errors: capList(result.errors), skipped: capList(result.skipped), skippedTotal: result.skipped.length,
+          elapsedMs: Date.now() - start, updated: new Date().toISOString(),
+          lastMovedCount: result.moved.length || previous.lastMovedCount,
+          lastMovedAt: result.moved.length ? new Date().toISOString() : previous.lastMovedAt
+        };
+        await this.saveState();
+        if (explicit || result.moved.length || result.errors.length) new Notice('图片整理：已移动 ' + result.moved.length + ' 张' + (result.errors.length ? '，' + result.errors.length + ' 项待处理' : ''));
+        return result;
+      } catch (err) {
+        this.settings.imageOrganizeStatus = { phase: 'failed', message: err.message, updated: new Date().toISOString(), lastMovedCount: previous.lastMovedCount, lastMovedAt: previous.lastMovedAt };
+        await this.saveState();
+        throw err;
+      }
+    })();
+    try { return await this.imageOrganizing; }
+    finally {
+      this.imageOrganizing = null;
+      this.paintImageOrganization();
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) if (leaf.view?.route === 'album') leaf.view.scheduleRefresh(['snap']);
+    }
+  }
+
+  async scanImages(listener) {
+    this.imageListeners = this.imageListeners || new Set();
+    if (listener) this.imageListeners.add(listener);
+    if (!this.imageScanPromise) {
+      let lastSaved = 0;
+      this.imageScanPromise = this.images.scan({
+        onscan: p => {
+          if (this.imageDisposed) return;
+          this.imageScanProgress = p;
+          for (const fn of this.imageListeners) { try { fn(p); } catch {} }
+          if (Date.now() - lastSaved > 10000 || p.done === p.total) {
+            lastSaved = Date.now();
+            this.settings.imageScanStatus = { phase: 'checking', ...p, updated: new Date().toISOString() };
+            this.saveImageProgress();
+          }
+        }
+      }).then(result => {
+        if (this.imageDisposed) return result;
+        this.settings.imageScanStatus = { phase: result.complete ? 'complete' : 'partial', done: result.scanned, total: result.total, images: result.images.length, errors: capList(result.errors), errorTotal: result.errors.length, updated: new Date().toISOString() };
+        this.saveState().catch(report);
+        return result;
+      }).catch(err => {
+        if (this.imageDisposed) throw err;
+        this.settings.imageScanStatus = { phase: 'failed', message: err.message, updated: new Date().toISOString() };
+        this.saveState().catch(report);
+        throw err;
+      }).finally(() => { this.imageScanPromise = null; });
+    }
+    if (listener && this.imageScanProgress) listener(this.imageScanProgress);
+    try { return await this.imageScanPromise; }
+    finally { if (listener) this.imageListeners.delete(listener); }
+  }
+
+  async activateDay(date) {
+    if (!validDay(date)) throw Error('无效日期。');
+    await this.activate('day', { dayDate: date });
+  }
+
+  installJournalIntegration() {
+    this.registerEvent(this.app.workspace.on('layout-change', () => this.queueJournalIntegration()));
+    this.registerEvent(this.app.workspace.on('file-open', () => this.queueJournalIntegration()));
+    this.registerEvent(this.app.workspace.on('calendar:open', () => this.queueJournalIntegration()));
+    for (const event of ['create', 'modify', 'delete', 'rename']) {
+      this.registerEvent(this.app.vault.on(event, (file, oldPath) => {
+        this.todos?.invalidate?.(file?.path);
+        this.ideas?.invalidate?.(file?.path);
+        this.journals.invalidate(file?.path);
+        this.images.invalidate(file?.path);
+        if (oldPath) {
+          this.todos?.invalidate?.(oldPath);
+          this.ideas?.invalidate?.(oldPath);
+          this.images.invalidate(oldPath);
+          this.journals.invalidate(oldPath);
+        }
+        if (event === 'rename' && this.todos?.syncExternalRename) {
+          this.todos.syncExternalRename(file, oldPath).then(changed => {
+            if (changed) for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) leaf.view?.scheduleRefresh?.(['todos', 'todoNotes']);
+          }).catch(report);
+        }
+        const changed = file?.path || oldPath || '', ownTodo = /^(?:待办|SnC\/待办)\//.test(changed);
+        if (!ownTodo && /\.(?:md|canvas|base|html?|css|png|jpe?g|gif|webp|svg|bmp|tiff?|avif|heic)$/i.test(changed)) this.queueImageOrganization();
+        this.queueJournalIntegration();
+      }));
+    }
+  }
+
+  queueJournalIntegration() {
+    clearTimeout(this.journalIntegrationTimer);
+    this.journalIntegrationTimer = setTimeout(() => { this.bindCalendar(); this.refreshDiaryBridges(); }, 100);
+  }
+
+  bindCalendar() {
+    const leaves = this.app.workspace.getLeavesOfType('calendar');
+    const live = new Set(leaves.map(l => l.view));
+    for (const view of this.calendarBindings.keys()) if (!live.has(view)) this.calendarBindings.delete(view);
+    for (const leaf of leaves) {
+      const view = leaf.view, cal = view.calendar;
+      if (!cal?.$set || typeof view.openOrCreateDailyNote !== 'function') continue;
+      const existing = this.calendarBindings.get(view);
+      if (existing?.calendar === cal) {
+        if (!this.settings.calendarDayOverview) { cal.$set({ onClickDay: existing.original }); this.calendarBindings.delete(view); }
+        continue;
+      }
+      if (!this.settings.calendarDayOverview) continue;
+      const original = view.openOrCreateDailyNote;
+      const handler = (date, inNewSplit) => {
+        if (inNewSplit) return original.call(view, date, inNewSplit);
+        const day = date?.format?.('YYYY-MM-DD');
+        if (validDay(day)) this.activateDay(day).catch(report);
+        else original.call(view, date, inNewSplit);
+      };
+      cal.$set({ onClickDay: handler });
+      this.calendarBindings.set(view, { calendar: cal, original });
+    }
+  }
+
+  refreshDiaryBridges() {
+    const leaves = this.app.workspace.getLeavesOfType('markdown');
+    const live = new Set(leaves.map(l => l.view));
+    for (const [view, node] of this.diaryBridges) {
+      if (!live.has(view)) { node.remove(); this.diaryBridges.delete(view); }
+    }
+    for (const leaf of leaves) {
+      const view = leaf.view, file = view.file;
+      const date = file?.path.startsWith('日志/') ? journalDateFromFile(file) : null;
+      let node = this.diaryBridges.get(view);
+      if (!date) { if (node) { node.remove(); this.diaryBridges.delete(view); } continue; }
+      if (node?.dataset.path === file.path && node.isConnected) continue;
+      if (node) node.remove();
+      node = el(view.contentEl, 'div', 'life-journal-bridge');
+      node.dataset.path = file.path;
+      node.setAttribute('aria-label', '同一天的日记快捷入口');
+      el(node, 'span', '', date);
+      btn(node, '当天三类记录', () => this.activateDay(date), 'life-btn is-quiet is-small', 'calendar-days');
+      btn(node, '读博日记', () => this.activate('phd'), 'life-btn is-quiet is-small', 'graduation-cap');
+      btn(node, '恋爱日记', () => this.activate('love'), 'life-btn is-quiet is-small', 'heart');
+      view.contentEl.prepend(node);
+      this.diaryBridges.set(view, node);
+    }
+  }
+
+  runCommand(id) {
+    const command = this.app.commands?.commands?.[id];
+    if (!command) return false;
+    return this.app.commands.executeCommandById(id);
+  }
+
+  getDraft(key) { return this.settings.drafts[key]; }
+
+  scheduleSaveState(delay = 250) {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = setTimeout(() => this.saveState().catch(report), delay);
+    this.draftTimer?.unref?.();
+  }
+
+  setDraft(key, value) {
+    if (value === null || value === '') delete this.settings.drafts[key];
+    else this.settings.drafts[key] = value;
+    this.scheduleSaveState(300);
+  }
+
+  saveState() {
+    clearTimeout(this.draftTimer);
+    this.saveQueue = (this.saveQueue || Promise.resolve()).catch(() => {}).then(() => this.saveData(this.settings));
+    return this.saveQueue;
+  }
+
+  async activate(route = 'home', extraState = {}) {
+    if (this.opening) return this.opening;
+    this.opening = (async () => {
+      let leaf = this.app.workspace.getLeavesOfType(VIEW)[0];
+      const state = { ...extraState, route };
+      if (!leaf) {
+        leaf = this.app.workspace.getLeaf('tab');
+        await leaf.setViewState({ type: VIEW, active: true, state });
+      }
+      await this.app.workspace.revealLeaf(leaf);
+      if (leaf.view instanceof LifeView && leaf.view.snapshot) leaf.view.navigate(route, extraState);
+    })();
+    try { await this.opening; }
+    finally { this.opening = null; }
+  }
+
+  installLocalHtmlLinks() {
+    if (typeof this.registerMarkdownPostProcessor === 'function') {
+      this.registerMarkdownPostProcessor((element, ctx) => {
+        const sourcePath = ctx?.sourcePath || '';
+        const links = element?.querySelectorAll?.('a[href], a[data-href]') || [];
+        for (const a of links) {
+          const raw = a.getAttribute('data-href') || a.getAttribute('href') || '';
+          if (!parseLocalHtmlLink(raw, sourcePath)) continue;
+          if (sourcePath) a.dataset.drShiSourcePath = sourcePath;
+          resolveExistingLocalHtml(this.app, raw, sourcePath).then(hit => {
+            if (!hit) return;
+            a.classList?.remove?.('is-unresolved');
+            a.dataset.drShiLocalHtml = hit.path;
+            if (hit.suffix) a.dataset.drShiLocalHtmlSuffix = hit.suffix;
+            if (!a.getAttribute('title')) a.setAttribute('title', hit.path);
+          }).catch(() => {});
+        }
+      });
+    }
+
+    if (typeof this.registerDomEvent === 'function' && typeof document !== 'undefined') {
+      this.registerDomEvent(document, 'click', evt => {
+        if (typeof evt.button === 'number' && evt.button !== 0) return;
+        const a = evt.target?.closest?.('a[href], a[data-href]');
+        if (!a) return;
+        if (a.dataset?.drShiLocalHtml) {
+          evt.preventDefault();
+          evt.stopPropagation();
+          evt.stopImmediatePropagation?.();
+          openLocalHtmlInBrowser(this.app, a.dataset.drShiLocalHtml, a.dataset.drShiLocalHtmlSuffix || '').catch(report);
+          return;
+        }
+        const inMarkdown = a.classList?.contains?.('internal-link') || Boolean(a.closest?.('.markdown-rendered, .markdown-preview-view'));
+        if (!inMarkdown) return;
+        const raw = a.getAttribute('data-href') || a.getAttribute('href') || '';
+        const sourcePath = a.dataset?.drShiSourcePath || this.app.workspace?.getActiveFile?.()?.path || '';
+        if (!parseLocalHtmlLink(raw, sourcePath)) return;
+        evt.preventDefault();
+        evt.stopPropagation();
+        evt.stopImmediatePropagation?.();
+        resolveExistingLocalHtml(this.app, raw, sourcePath).then(hit => {
+          if (hit) return openLocalHtmlInBrowser(this.app, hit.path, hit.suffix);
+          if (typeof Notice === 'function') new Notice('找不到本地 HTML 文件：' + raw);
+        }).catch(report);
+      }, true);
+    }
+
+    const ws = this.app?.workspace;
+    if (ws && typeof ws.openLinkText === 'function' && !this._origOpenLinkText) {
+      const orig = ws.openLinkText;
+      const plugin = this;
+      const wrapped = function (linktext, sourcePath, newLeaf, openViewState) {
+        if (typeof linktext === 'string' && parseLocalHtmlLink(linktext, sourcePath || '')) {
+          return resolveExistingLocalHtml(plugin.app, linktext, sourcePath || '').then(hit => {
+            if (hit) return openLocalHtmlInBrowser(plugin.app, hit.path, hit.suffix);
+            return orig.call(this, linktext, sourcePath, newLeaf, openViewState);
+          });
+        }
+        return orig.call(this, linktext, sourcePath, newLeaf, openViewState);
+      };
+      this._origOpenLinkText = orig;
+      this._wrappedOpenLinkText = wrapped;
+      ws.openLinkText = wrapped;
+    }
+  }
+
+  onunload() {
+    this.imageDisposed = true;
+    clearTimeout(this.imageOrganizationTimer);
+    clearTimeout(this.journalIntegrationTimer);
+    if (this._origOpenLinkText && this.app?.workspace?.openLinkText === this._wrappedOpenLinkText) {
+      this.app.workspace.openLinkText = this._origOpenLinkText;
+    }
+    this._origOpenLinkText = null;
+    this._wrappedOpenLinkText = null;
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) leaf.view?.flushVaultMapSaves?.();
+    this.inlineMindmapFoldStore?.flush?.();
+    for (const [view, b] of this.calendarBindings || []) {
+      try { if (view.calendar === b.calendar) b.calendar.$set({ onClickDay: b.original }); } catch {}
+    }
+    for (const node of this.diaryBridges?.values() || []) node.remove();
+    this.todos?.invalidate?.();
+    this.ideas?.invalidate?.();
+    this.journals?.invalidate();
+    this.images?.invalidate();
+    clearTimeout(this.draftTimer);
+    this.saveState().catch(report);
+    this.app.workspace.detachLeavesOfType(VIEW);
+  }
 };

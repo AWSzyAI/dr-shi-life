@@ -33,7 +33,7 @@ function setup() {
   open() {opened.push(this); this.onOpen(); return this;}
   close() {this.closed = true; this.onClose?.();}
  }
- vm.runInNewContext(fs.readFileSync(__dirname + '/ui.js', 'utf8') + '\nmodule.exports={ImagePreviewModal,LifeView};', {
+ vm.runInNewContext(require('./build.cjs').readUiBundle() + '\nmodule.exports={ImagePreviewModal,LifeView};', {
   module, require: name => {assert.equal(name, 'obsidian'); return {Plugin: class {}, ItemView: class {}, Modal, PluginSettingTab: class {}, Notice: class {}, setIcon() {}, MarkdownRenderer: {render() {}}};},
   __imageOrganizer: {}, __imageData: {}, __lifeData: {}, __todoData: require('./todos.js'), __collectionData: {}, __journalData: {}, console, setTimeout, clearTimeout
  });

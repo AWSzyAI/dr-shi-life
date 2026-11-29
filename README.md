@@ -25,8 +25,11 @@
 源码是 `ui.js` 和几个数据模块（`data.js`、`todos.js`、`journal.js`、`collection.js`、`images.js`、`image-mover.js`），`main.js` 由构建脚本拼出来：
 
 ```sh
-node --test *.test.cjs      # 测试
-node build.cjs --apply      # 生成 main.js
+node --test *.test.cjs                  # 测试
+node build.cjs --apply                  # 生成 main.js
+node build.cjs --deploy <插件目录路径>  # 构建并部署 main.js / styles.css / manifest.json（也可设环境变量 DRSHI_PLUGIN_DIR）
 ```
+
+跨端开发（如 Windows）建议将本仓库克隆到 iCloud 目录之外（如 `C:\Users\szy\dev\dr-shi-life`），改完后通过 `--deploy` 将产物同步到库的 `.obsidian/plugins/dr-shi-life/`，避免 iCloud 破坏 `.git/`。
 
 插件运行时的数据（`data.json`）和 iCloud 冲突副本都不进仓库。

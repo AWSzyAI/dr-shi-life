@@ -35,7 +35,13 @@ class Node {
  set scrollLeft(value) {this._scrollLeft = Math.max(0, Math.min(Number(value) || 0, Math.max(0, this.scrollWidth - this.clientWidth)));}
  get scrollTop() {return this._scrollTop;}
  set scrollTop(value) {this._scrollTop = Math.max(0, Math.min(Number(value) || 0, Math.max(0, this.scrollHeight - this.clientHeight)));}
+ get parentNode() {return this.parentElement;}
+ get firstChild() {return this.children[0] || null;}
+ appendChild(node) {return this.insertBefore(node, null);}
+ removeChild(node) {node.remove(); return node;}
  append(node) {this.insertBefore(node, null);}
+ prepend(node) {this.insertBefore(node, this.children[0] || null);}
+ after(node) {if (this.parentElement) this.parentElement.insertBefore(node, this.nextElementSibling);}
  insertBefore(node, reference) {
   if (node === reference) return node;
   assert.ok(reference === null || this.children.includes(reference), 'insertBefore reference must belong to the parent');
@@ -51,18 +57,31 @@ class Node {
  all() {return this.children.flatMap(c => [c, ...c.all()]);}
  matches(selector) {
   if (selector.includes(',')) return selector.split(',').some(s => this.matches(s.trim()));
+  const attr = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+  if (attr) {
+   if (attr[1].startsWith('data-')) {
+    const prop = attr[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    return attr[2] === undefined ? prop in this.dataset : this.dataset[prop] === attr[2];
+   }
+   return attr[2] === undefined ? attr[1] in this.attrs : this.attrs[attr[1]] === attr[2];
+  }
   if (selector.startsWith('.')) return this.className.split(/\s+/).includes(selector.slice(1));
   return this.tagName === selector.toUpperCase();
  }
  closest(selector) {return selector.split(',').some(s => this.matches(s.trim())) ? this : this.parentElement?.closest(selector);}
  scoped(selector) {
   const parts = selector.split(',').map(x => x.trim());
-  return node => parts.some(part => part.startsWith(':scope > ') ? node.parentElement === this && part.slice(9).split(/(?=\.)/).every(p => node.matches(p)) : part.split(/(?=\.)/).every(p => node.matches(p)));
+  return node => parts.some(part => {
+   if (part.startsWith(':scope > ')) return node.parentElement === this && part.slice(9).split(/(?=\.)/).every(p => node.matches(p));
+   if (part.startsWith('[')) return node.matches(part);
+   return part.split(/(?=\.)/).every(p => node.matches(p));
+  });
  }
  querySelector(selector) {return this.all().find(this.scoped(selector));}
  querySelectorAll(selector) {return this.all().filter(this.scoped(selector));}
  contains(node) {return this === node || this.all().includes(node);}
  focus() {this.ownerDocument.activeElement = this;}
+ select() {}
  async fire(type, options = {}) {
   if (type === 'click' && this.closest('button')?.disabled) return;
   const event = {target: this, key: '', deltaX: 0, deltaY: 0, deltaMode: 0, defaultPrevented: false,
@@ -81,7 +100,7 @@ class Node {
  }
 }
 
-function setup(todos = []) {
+function setup(todos = [], {canvas = false} = {}) {
  const root = new Node(), opened = [], renders = [], notices = [], errors = [], components = [], clipboard = [];
  const shell = class {};
  class Component {constructor() {components.push(this);} load() {this.loaded = true;} unload() {this.unloaded = true;}}
@@ -90,15 +109,21 @@ function setup(todos = []) {
   open() {opened.push(this); this.ready = Promise.resolve(this.onOpen()); return this;}
   close() {this.closed = true; this.onClose?.();}
  }
+ const canvasGlobals = canvas ? {
+  document: Object.assign(root.ownerDocument, {createElementNS: (_ns, t) => new Node(t, root.ownerDocument)}),
+  getComputedStyle: () => ({display: 'block', fontSize: '13px', fontWeight: '500', getPropertyValue: () => ''}),
+  requestAnimationFrame: fn => {fn(); return 1;},
+  cancelAnimationFrame: () => {}
+ } : {};
  const module = {exports: {}};
- vm.runInNewContext(fs.readFileSync(__dirname + '/ui.js', 'utf8') + '\nmodule.exports={LifeView,TodoDetailModal,TodoCreateModal};', {
+ vm.runInNewContext(require('./build.cjs').readUiBundle() + '\nmodule.exports={LifeView,TodoDetailModal,TodoCreateModal};', {
   module, require: name => {assert.equal(name, 'obsidian'); return {
    Plugin: shell, ItemView: shell, Modal, Component, PluginSettingTab: shell,
    Notice: class {constructor(value) {notices.push(value);}}, setIcon() {},
    MarkdownRenderer: {async render(app, text, node, path, component) {renders.push({text, path, component}); node.textContent = text;}}
   };}, __lifeData: require('./data.js'), __todoData: service, __imageOrganizer: {}, __imageData: {}, __collectionData: {}, __journalData: {},
   console: {error: (...args) => errors.push(args)}, setTimeout, clearTimeout, window: {confirm: () => true},
-  navigator: {clipboard: {async writeText(value) {clipboard.push(value);}}}
+  navigator: {clipboard: {async writeText(value) {clipboard.push(value);}}}, ...canvasGlobals
  });
  const writes = [], created = [], drafts = new Map();
  const plugin = {todos: {
@@ -199,7 +224,9 @@ test('domain collapse survives rerender and expands again', async () => {
  assert.equal(s.root.querySelector('.jv-mind-domain-toggle').getAttribute('aria-expanded'), 'true');
 });
 test('completion updates all tree counts and removes empty domains', async () => {
- const s = setup([todo({path:'a.md'}),todo({path:'b.md'}),todo({path:'c.md',category:'生活',domain:'life'})]);s.view.render();
+ const s = setup([todo({path:'a.md'}),todo({path:'b.md'}),todo({path:'c.md',category:'生活',domain:'life'})]);
+ s.plugin.settings = { doneRetention: { scopes: { all: { mode: 'none' } }, doneAt: {} } };
+ s.view.render();
  await cardFor(s.root,'a.md').querySelector('.jv-check').fire('click');
  assert.equal(s.root.querySelector('.jv-tree-count').textContent,'2 项');
  assert.equal(column(s.root,'Blux').querySelector('.jv-col-count').textContent,'1');
@@ -848,4 +875,432 @@ test('deleting a domain or category only changes the map and parks leftover card
  assert.ok(s.root.querySelectorAll('.jv-mind-domain').find(d => d.dataset.domain === 'inbox').querySelectorAll('.jv-card').some(c => c.dataset.todoPath === '待办/Blux/x.md'));
  await s.view.restoreRemoved();
  assert.deepEqual([...s.plugin.todos.mapMeta.removedDomains], []); assert.ok(s.root.querySelectorAll('.jv-mind-domain').some(d => d.dataset.domain === 'life'));
+});
+
+test('timeline renders ordered inevitable milestones on the main spine instead of undated buckets', async () => {
+ const entries = [
+  todo({path: '待办/PhD-轮转-3-Zeng/a.md', title: '第三轮轮转卡', due: '2027-01-11'}),
+  todo({path: '待办/PhD-开题与选题/b.md', title: '博士定方向与开题', window: '2027-11 ~ 2028-02', stageOrder: 30}),
+  todo({path: '待办/PhD-开题与选题/c.md', title: '博士中期考核', window: '开题后 · 日期待定', stageOrder: 40}),
+  todo({path: '待办/PhD毕业后/d.md', title: '正式答辩与博士毕业', window: '2031-06', stageOrder: 60}),
+  todo({path: '待办/生活/e.md', title: '普通未设日期卡', bucket: 'fun'})
+ ];
+ const s = setup(entries); s.view.route = 'timeline'; s.view.render();
+ const mainEvents = s.root.querySelectorAll('.life-timeline-month').flatMap(m => m.querySelectorAll('.life-timeline-event'));
+ assert.deepEqual(mainEvents.map(e => e.dataset.todoPath), [
+  '待办/PhD-轮转-3-Zeng/a.md',
+  '待办/PhD-开题与选题/b.md',
+  '待办/PhD-开题与选题/c.md',
+  '待办/PhD毕业后/d.md'
+ ]);
+ assert.ok(!mainEvents[0].classList.contains('is-milestone'));
+ assert.ok(mainEvents[1].classList.contains('is-milestone'));
+ assert.ok(mainEvents[2].classList.contains('is-milestone'));
+ const bucketEvents = s.root.querySelectorAll('.life-bucket').flatMap(b => b.querySelectorAll('.life-timeline-event'));
+ assert.deepEqual(bucketEvents.map(e => e.dataset.todoPath), ['待办/生活/e.md']);
+});
+
+test('todo mindmap document-level keydown fallback creates sibling/child nodes after editing even when focus slips to body', async () => {
+ const entries = [todo({path: '待办/Blux/a.md', title: 'Alpha'})];
+ const s = setup(entries, {canvas: true});
+ s.view.todoNotes = [{id: 'n1', text: '起始节点', parent: {kind: 'category', key: 'Blux'}}];
+ s.view.render();
+
+ const noteHead = s.root.querySelector('.jv-note-head');
+ s.view.mapSelect(noteHead, {reveal: false});
+
+ const fakeBody = s.root.ownerDocument.createElement('body');
+ s.root.ownerDocument.body = fakeBody;
+ s.root.ownerDocument.activeElement = fakeBody;
+ let prevented = false;
+ s.view.onMapDocumentKeydown({
+  key: 'Enter',
+  target: fakeBody,
+  defaultPrevented: false,
+  preventDefault() { prevented = true; },
+  stopPropagation() {}
+ });
+ await settle();
+ assert.equal(prevented, true);
+ let input = s.root.querySelector('.jv-map-input');
+ assert.ok(input, 'Enter on body opens sibling draft input on todo mindmap');
+ input.value = '第二个节点';
+ await input.fire('keydown', {key: 'Enter'});
+
+ s.root.ownerDocument.activeElement = fakeBody;
+ prevented = false;
+ s.view.onMapDocumentKeydown({
+  key: 'Tab',
+  target: fakeBody,
+  defaultPrevented: false,
+  preventDefault() { prevented = true; },
+  stopPropagation() {}
+ });
+ await settle();
+ assert.equal(prevented, true);
+ input = s.root.querySelector('.jv-map-input');
+ assert.ok(input, 'Tab on body opens child draft input on todo mindmap');
+ input.value = '子节点';
+ await input.fire('keydown', {key: 'Enter'});
+
+ const sib = s.view.todoNotes.find(n => n.text === '第二个节点');
+ const child = s.view.todoNotes.find(n => n.text === '子节点');
+ assert.ok(sib && child);
+ assert.deepEqual({...child.parent}, {kind: 'note', key: sib.id});
+});
+
+test('BluxOb cards integrate cleanly into Blux mindmap domain, full-viewport matrix, timeline, and editable detail modal', async () => {
+ const local = todo({path: '待办/课程/我的待办.md', title: '我的待办', category: '课程/方法', domain: 'academic'});
+ const rel = '项目/Witness Engine/任务/机械鼠/机械鼠.md', original = service.bluxHref(rel);
+ const ext = service.parseBluxTodo(rel, '---\ntype: todo\nstatus: todo\nsummary: "实测机械鼠"\n---\n# 机械鼠关键点\n\n## 当前进度\n待联调。\n', 'Witness Engine', true);
+ const s = setup([local, ext], {canvas: true});
+ const opens = [];
+ s.view.openBluxTask = item => opens.push(item.href);
+
+ // 1. Mindmap: BluxOb renders inside standard Blux domain with real toggle button, fold controls, data-kind, selection, and check button.
+ s.view.route = 'todo'; s.view.render();
+ const domains = s.root.querySelectorAll('.jv-mind-domain');
+ const bluxDomains = domains.filter(d => d.classList.contains('is-blux'));
+ assert.equal(bluxDomains.length, 1, 'BluxOb merges into the single standard Blux domain instead of a broken duplicate branch');
+ assert.equal(bluxDomains[0].dataset.domain, 'blux');
+ assert.equal(bluxDomains[0].querySelector('.jv-mind-domain-toggle').tagName, 'BUTTON');
+ const card = s.root.querySelectorAll('.jv-card').find(c => c.dataset.todoPath === ext.path);
+ assert.ok(card, 'BluxOb card renders as standard .jv-card');
+ assert.equal(card.dataset.kind, 'task');
+ assert.ok(card.querySelector('.jv-card-row'), 'BluxOb card has standard .jv-card-row');
+ assert.ok(card.querySelector('.jv-card-detail'), 'BluxOb card has detail trigger');
+ assert.ok(card.querySelector('.jv-check'), 'BluxOb card has completion checkbox');
+ assert.equal(s.root.querySelector('.jv-tree-count').textContent, '2 项');
+ // Clicking selects in desktop map instead of getting swallowed with null selection.
+ s.view.mapSelect(card, {reveal: false});
+ assert.deepEqual({...s.view.todoSel}, {kind: 'task', key: ext.path});
+
+ // Dragging a BluxOb card onto a text note persists placement; dragging onto a Dr.Shi category is cleanly blocked without mutating placements.
+ s.view.todoNotes = [{id: 'n1', text: '挂点', parent: {kind: 'domain', key: 'blux'}}];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ await s.view.applyMapDrop({kind: 'task', key: ext.path, todo: ext}, {kind: 'note', key: 'n1'}, ['task:' + ext.path]);
+ assert.equal(s.plugin.todos.mapMeta.placements[ext.path], 'n1');
+ const orderBefore = {...s.plugin.todos.mapMeta.order};
+ await s.view.applyMapDrop({kind: 'task', key: ext.path, todo: ext}, {kind: 'category', key: '课程/方法'}, ['task:' + ext.path]);
+ assert.equal(s.plugin.todos.mapMeta.placements[ext.path], 'n1', 'rejected cross-vault category drop preserves existing placement');
+ assert.deepEqual({...s.plugin.todos.mapMeta.order}, orderBefore);
+ assert.ok(s.notices.some(n => n.includes('BluxOb 卡片在原库保持项目目录不变')));
+
+ // 2. Matrix: strictly preserves single-screen quadrant layout (no bottom details drawer), BluxOb dot is draggable & opens modal.
+ s.view.route = 'matrix'; s.view.render();
+ assert.equal(s.root.querySelector('details'), undefined, 'matrix must not inject any bottom unranked details drawer');
+ assert.ok(!s.root.textContent.includes('未设优先级'));
+ const dot = s.root.querySelectorAll('.life-matrix-dot').find(d => d.dataset.todoPath === ext.path);
+ assert.ok(dot, 'BluxOb card appears directly on the quadrant plane');
+ // Dragging the BluxOb dot writes back importance/urgency.
+ const plane = s.root.querySelector('.life-matrix');
+ plane.rect = {left: 0, top: 0, width: 400, height: 200};
+ await dot.fire('pointerdown', {button: 0, clientX: 0, clientY: 100, pointerId: 1});
+ await dot.fire('pointermove', {clientX: 300, clientY: 40, pointerId: 1});
+ await dot.fire('pointerup', {clientX: 300, clientY: 40, pointerId: 1});
+ assert.deepEqual({...s.writes.at(-1)}, {todo: ext, importance: 80, urgency: 75});
+ // After drag, matrix re-rendered; fetch the refreshed dot and click it without dragging to open TodoDetailModal.
+ const refreshedDot = s.root.querySelectorAll('.life-matrix-dot').find(d => d.dataset.todoPath === ext.path);
+ await refreshedDot.fire('pointerdown', {button: 0, clientX: 100, clientY: 100, pointerId: 2});
+ await refreshedDot.fire('pointerup', {clientX: 100, clientY: 100, pointerId: 2});
+ await settle();
+ const modal = s.opened.at(-1);
+ assert.ok(modal, 'clicking BluxOb dot opens editable detail modal');
+ assert.ok(modal.contentEl.textContent.includes('待联调'), 'detail modal renders BluxOb markdown detail');
+ const openOrig = modal.contentEl.querySelectorAll('button').find(b => b.textContent === '在 BluxOb 打开原卡');
+ assert.ok(openOrig, 'detail modal offers jump button to BluxOb');
+ assert.equal(modal.contentEl.querySelectorAll('button').find(b => b.textContent === '删除待办'), undefined, 'detail modal does not expose Dr.Shi trash delete for BluxOb');
+ const citeBtn = modal.contentEl.querySelectorAll('button').find(b => b.textContent === '复制引用');
+ await citeBtn.fire('click');
+ assert.equal(s.clipboard.at(-1), `[机械鼠关键点](${original})`);
+ await openOrig.fire('click');
+ assert.deepEqual(opens, [original]);
+
+ // Completing a card while on matrix immediately removes its dot from the open view.
+ await s.view.changeTodoStatus(ext, 'done');
+ assert.equal(s.root.querySelectorAll('.life-matrix-dot').find(d => d.dataset.todoPath === ext.path), undefined, 'completing from matrix removes dot immediately');
+ ext.status = 'todo';
+
+ // 3. Timeline: undated BluxOb card appears in undated buckets cleanly.
+ s.view.route = 'timeline'; s.view.render();
+ assert.ok(s.root.querySelectorAll('.life-timeline-event').some(e => e.dataset.todoPath === ext.path));
+});
+
+test('matrix clusters along the left/right borders fan inward instead of spilling outside the plane', async () => {
+ const entries = Array.from({length: 10}, (_, i) => todo({path: `待办/生活/u${i}.md`, title: `无期${i}`}));
+ const s = setup(entries);
+ s.view.route = 'matrix'; s.view.render();
+ const dots = s.root.querySelectorAll('.life-matrix-dot');
+ assert.equal(dots.length, 10);
+ for (const dot of dots) {
+  const m = dot.style.left.match(/calc\(0\.00% \+ (-?\d+)px\)/);
+  assert.ok(m, 'left-edge dot stays inset via calc(0.00% + Npx): ' + dot.style.left);
+  assert.ok(Number(m[1]) >= 10, 'left-edge cluster offset never goes negative outside border: ' + dot.style.left);
+ }
+});
+
+test('todo board remembers collapsed domains, categories and nested nodes across view reloads', async () => {
+ const entries = [
+  todo({path: '待办/Blux/a.md', title: 'Alpha', category: 'Blux', domain: 'blux'}),
+  todo({path: '待办/课程/b.md', title: 'Beta', category: '课程', domain: 'academic'})
+ ];
+ const s = setup(entries);
+ let saves = 0;
+ s.plugin.settings = {todoCollapsed: [], resourceCollapsed: [], sidebarCollapsed: false};
+ s.plugin.scheduleSaveState = () => { saves++; };
+ s.view.todoNotes = [
+  {id: 'n1', text: '父节点', parent: {kind: 'category', key: 'Blux'}},
+  {id: 'n2', text: '子节点', parent: {kind: 'note', key: 'n1'}}
+ ];
+ s.view.route = 'todo'; s.view.render();
+
+ // Collapse one domain, one category, and one nested note node.
+ const acadDomain = s.root.querySelectorAll('.jv-mind-domain').find(d => d.dataset.domain === 'academic');
+ await acadDomain.querySelector('.jv-map-fold').fire('click');
+ const bluxCol = s.root.querySelectorAll('.jv-mind-column').find(c => c.dataset.category === 'Blux');
+ await bluxCol.querySelector('.jv-col-toggle').fire('click');
+ const noteNode = s.root.querySelectorAll('.jv-note').find(n => n.dataset.noteId === 'n1');
+ await noteNode.querySelector('.jv-node-fold').fire('click');
+
+ await s.view.flushVaultMapSaves();
+ assert.deepEqual([...s.plugin.settings.todoCollapsed].sort(), ['Blux', 'domain:academic', 'note:n1']);
+ assert.deepEqual([...s.writes.at(-1).meta.collapsed].sort(), ['Blux', 'domain:academic', 'note:n1']);
+ assert.equal(saves, 0, 'vault JSON save avoids hammering data.json');
+
+ // Simulate reopening LifeView on another device (empty local settings, loaded from vault mapMeta).
+ s.plugin.settings.todoCollapsed = [];
+ s.plugin.todos.mapHasCollapsed = true;
+ delete s.view.todoCollapsed;
+ s.view.render();
+ assert.ok(s.root.querySelectorAll('.jv-mind-domain').find(d => d.dataset.domain === 'academic').classList.contains('is-collapsed'));
+ assert.ok(s.root.querySelectorAll('.jv-mind-column').find(c => c.dataset.category === 'Blux').classList.contains('is-collapsed'));
+ assert.ok(s.root.querySelectorAll('.jv-note').find(n => n.dataset.noteId === 'n1').classList.contains('is-collapsed'));
+});
+
+test('TodoDetailModal allows renaming card title inline and migrates map references', async () => {
+ const entry = todo({path: '待办/wqy/旧名称.md', title: '旧名称', category: 'wqy'});
+ const s = setup([entry]);
+ const renamed = [];
+ s.plugin.todos.rename = async (t, nextTitle) => {
+  const nextPath = '待办/wqy/' + nextTitle + '.md';
+  renamed.push({from: t.path, to: nextPath, title: nextTitle});
+  return nextPath;
+ };
+ s.plugin.todos.mapMeta = {
+  placements: {'待办/wqy/旧名称.md': 'n1'},
+  aliases: {}, labels: [], domains: [], categoryDomains: {},
+  order: {'category:wqy': ['task:待办/wqy/旧名称.md']},
+  removedCategories: [], removedDomains: [],
+  collapsed: ['task:待办/wqy/旧名称.md'],
+  doneRetention: {scopes: {}, doneAt: {}}
+ };
+ s.view.todoCollapsed = new Set(['task:待办/wqy/旧名称.md']);
+ s.view.todoNotes = [{id: 'n1', text: '子节点', parent: {kind: 'task', key: '待办/wqy/旧名称.md'}}];
+
+ const modal = new s.api.TodoDetailModal(s.view, entry);
+ modal.open(); await modal.ready;
+ const editBtn = modal.contentEl.querySelector('.jv-modal-title-edit');
+ assert.ok(editBtn, 'detail modal exposes inline title edit button');
+ await editBtn.fire('click');
+
+ const input = modal.contentEl.querySelector('.jv-title-input');
+ assert.ok(input);
+ input.value = '12-01 14_11深圳站';
+ await modal.contentEl.querySelector('.jv-title-editor').fire('submit');
+
+ assert.deepEqual(renamed, [{from: '待办/wqy/旧名称.md', to: '待办/wqy/12-01 14_11深圳站.md', title: '12-01 14_11深圳站'}]);
+ assert.equal(modal.contentEl.querySelector('.jv-modal-title').textContent, '12-01 14_11深圳站');
+ assert.equal(s.plugin.todos.mapMeta.placements['待办/wqy/12-01 14_11深圳站.md'], 'n1');
+ assert.equal(s.view.todoNotes[0].parent.key, '待办/wqy/12-01 14_11深圳站.md');
+ assert.equal(s.view.todoCollapsed.has('task:待办/wqy/12-01 14_11深圳站.md'), true);
+});
+
+test('scoped Blux mindmap lets top-level notes and categories reorder at the same level and move back out after nesting', async () => {
+ const entries = [
+  todo({path: '待办/Blux/a.md', title: '美签', category: 'Blux', domain: 'blux'}),
+  todo({path: 'bluxob:项目/Witness Engine/任务/设计.md', title: '跨模态', category: 'BluxOb/Witness Engine', domain: 'blux', external: 'bluxob'})
+ ];
+ const s = setup(entries, {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.view.isBluxTodo = t => t.domain === 'blux';
+ s.view.scopedCategoryLabel = (_scope, cat) => cat === 'Blux' ? 'Blux 通用' : cat.replace(/^BluxOb\//, '');
+ s.view.todoNotes = [
+  {id: 'nArch', text: '架构设计', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nCD', text: 'CD', parent: {kind: 'domain', key: 'blux'}}
+ ];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ s.view.render();
+
+ const findScopedHead = text => s.root.querySelectorAll('.jv-mind-domain-head').find(h => h.textContent.includes(text));
+ const findChildHead = text => s.root.querySelectorAll('.jv-note-head').find(h => h.textContent.includes(text));
+ const rightSide = () => s.root.querySelector('.jv-map-side.is-right');
+ const leftSide = () => s.root.querySelector('.jv-map-side.is-left');
+
+ // Ensure CD and 架构设计 start on opposite sides or different slots; move CD onto the top edge of 架构设计 -> sibling right before 架构设计 on the same side.
+ const cdHead1 = findScopedHead('CD');
+ const archHead1 = findScopedHead('架构设计');
+ const archWasRight = rightSide().contains(archHead1);
+ archHead1.rect = {top: 100, height: 40};
+ await cdHead1.fire('dragstart', {dataTransfer: transfer()});
+ const overTop = await archHead1.fire('dragover', {clientY: 104, dataTransfer: transfer()});
+ assert.equal(overTop.defaultPrevented, true);
+ await archHead1.fire('drop', {clientY: 104});
+
+ const cdNote = s.view.todoNotes.find(n => n.id === 'nCD');
+ assert.deepEqual({...cdNote.parent}, {kind: 'domain', key: 'blux'}, 'dropping on top edge of sibling keeps note at domain level');
+ const targetSide = archWasRight ? rightSide() : leftSide();
+ const sideNoteIds = [...targetSide.children].filter(c => c.dataset.noteId).map(c => c.dataset.noteId);
+ assert.ok(sideNoteIds.includes('nCD') && sideNoteIds.includes('nArch'), 'CD stays pinned on the same side as 架构设计');
+ assert.ok(sideNoteIds.indexOf('nCD') < sideNoteIds.indexOf('nArch'), 'CD renders right before 架构设计');
+
+ // Move CD into the middle of 架构设计 -> becomes a child of 架构设计.
+ const archHead2 = findScopedHead('架构设计');
+ archHead2.rect = {top: 100, height: 40};
+ await findScopedHead('CD').fire('dragstart', {dataTransfer: transfer()});
+ await archHead2.fire('dragover', {clientY: 120, dataTransfer: transfer()});
+ await archHead2.fire('drop', {clientY: 120});
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nArch'}, 'middle drop nests CD inside 架构设计');
+ assert.ok(findChildHead('CD'), 'nested CD renders inside 架构设计');
+
+ // Move nested CD back out to top-level via the bottom edge of 架构设计.
+ const archHead3 = findScopedHead('架构设计');
+ archHead3.rect = {top: 100, height: 40};
+ await findChildHead('CD').fire('dragstart', {dataTransfer: transfer()});
+ await archHead3.fire('dragover', {clientY: 136, dataTransfer: transfer()});
+ await archHead3.fire('drop', {clientY: 136});
+ assert.deepEqual({...cdNote.parent}, {kind: 'domain', key: 'blux'}, 'dragging child onto edge of scoped branch returns it to domain level');
+ assert.ok(findScopedHead('CD'), 'CD returns as a top-level scoped branch');
+
+ // Move CD back inside 架构设计, then drag it onto the center Blux root to return to top-level.
+ const archHead4 = findScopedHead('架构设计');
+ archHead4.rect = {top: 100, height: 40};
+ await findScopedHead('CD').fire('dragstart', {dataTransfer: transfer()});
+ await archHead4.fire('dragover', {clientY: 120, dataTransfer: transfer()});
+ await archHead4.fire('drop', {clientY: 120});
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nArch'});
+
+ const rootNode = s.root.querySelector('.jv-tree-root');
+ rootNode.rect = {top: 100, height: 40};
+ await findChildHead('CD').fire('dragstart', {dataTransfer: transfer()});
+ const overRoot = await rootNode.fire('dragover', {clientY: 120, dataTransfer: transfer()});
+ assert.equal(overRoot.defaultPrevented, true);
+ await rootNode.fire('drop', {clientY: 120});
+ assert.deepEqual({...cdNote.parent}, {kind: 'domain', key: 'blux'}, 'dropping child onto scoped Blux root returns it to top-level');
+
+ // Top-level scoped category can also be dragged to reorder next to 架构设计.
+ const catHead = findScopedHead('Blux 通用');
+ const archHead5 = findScopedHead('架构设计');
+ archHead5.rect = {top: 100, height: 40};
+ await catHead.fire('dragstart', {dataTransfer: transfer()});
+ const overCat = await archHead5.fire('dragover', {clientY: 104, dataTransfer: transfer()});
+ assert.equal(overCat.defaultPrevented, true);
+ await archHead5.fire('drop', {clientY: 104});
+ const order = s.plugin.todos.mapMeta.order['domain:blux'];
+ assert.ok(order.indexOf('category:Blux') < order.indexOf('note:nArch'));
+});
+
+test('mindmap text nodes (nested and scoped) can be checked off with strikethrough without converting to task cards', async () => {
+ const entries = [todo({path: '待办/Blux/a.md', title: '占位卡', category: 'Blux', domain: 'blux'})];
+ const s = setup(entries, {canvas: true});
+ const savedNodes = [];
+ let failSave = false;
+ s.plugin.todos.saveNotes = async nodes => {
+  if (failSave) throw new Error('写入失败');
+  savedNodes.push(JSON.parse(JSON.stringify(nodes)));
+ };
+ s.view.route = 'todo-blux';
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.view.isBluxTodo = t => t.domain === 'blux';
+ s.view.scopedCategoryLabel = (_scope, cat) => cat;
+ s.view.todoNotes = [
+  {id: 'nTop', text: '顶层分支节点', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nLeaf', text: '@miki 网页端vs桌面端的架构更新？', parent: {kind: 'category', key: 'Blux'}},
+  {id: 'nSol', text: 'Sol: 以后以Windows客户端为主', parent: {kind: 'note', key: 'nLeaf'}}
+ ];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ s.view.render();
+
+ const leafWrap = () => s.root.querySelectorAll('.jv-note').find(n => n.dataset.noteId === 'nLeaf');
+ const leafCheck = () => leafWrap().querySelector('.jv-note-head').querySelector(':scope > .jv-check');
+ const solWrap = () => s.root.querySelectorAll('.jv-note').find(n => n.dataset.noteId === 'nSol');
+ const scopedWrap = () => s.root.querySelectorAll('.jv-scoped-note').find(n => n.dataset.noteId === 'nTop');
+ const scopedCheck = () => scopedWrap().querySelector('.jv-mind-domain-head').querySelector(':scope > .jv-check');
+
+ // Check nested note: sets .is-done & .is-checked without marking child note done or creating any task card.
+ await leafCheck().fire('click');
+ assert.equal(leafWrap().classList.contains('is-done'), true);
+ assert.equal(leafCheck().classList.contains('is-checked'), true);
+ assert.equal(solWrap().classList.contains('is-done'), false);
+ assert.equal(savedNodes.at(-1).find(n => n.id === 'nLeaf').done, true);
+ assert.equal(s.writes.length, 0, 'checking a text note must not touch task card files');
+
+ // Re-render keeps checked state; unchecking clears done flag.
+ s.view.render();
+ assert.equal(leafWrap().classList.contains('is-done'), true);
+ await leafCheck().fire('click');
+ assert.equal(leafWrap().classList.contains('is-done'), false);
+ assert.equal(leafCheck().classList.contains('is-checked'), false);
+ assert.equal('done' in savedNodes.at(-1).find(n => n.id === 'nLeaf'), false);
+
+ // Check scoped top-level note.
+ await scopedCheck().fire('click');
+ assert.equal(scopedWrap().classList.contains('is-done'), true);
+ assert.equal(scopedCheck().classList.contains('is-checked'), true);
+ assert.equal(savedNodes.at(-1).find(n => n.id === 'nTop').done, true);
+
+ // Rollback if saveNotes fails.
+ failSave = true;
+ await scopedCheck().fire('click');
+ assert.equal(scopedWrap().classList.contains('is-done'), true, 'failed save must roll back done state');
+ assert.equal(scopedCheck().disabled, false, 'failed save must re-enable check button');
+ assert.ok(s.notices.includes('写入失败'));
+});
+
+test('a task card can be dropped onto another task card as its child node, migrates on rename, and guards cycles and hidden parents', async () => {
+ const parentTodo = todo({path: 'SnC/待办/课题与任务/父任务.md', title: '父任务', category: 'SnC/课题与任务', domain: 'research'});
+ const childTodo = todo({path: 'SnC/待办/课题与任务/子任务.md', title: '子任务', category: 'SnC/课题与任务', domain: 'research'});
+ const s = setup([parentTodo, childTodo]);
+ s.view.todoNotes = [
+  {id: 'nOwner', text: '炳煜', parent: {kind: 'category', key: 'SnC/课题与任务'}},
+  {id: 'nNote', text: '备注子节点', parent: {kind: 'task', key: parentTodo.path}}
+ ];
+ s.plugin.todos.mapMeta = {
+  placements: {[parentTodo.path]: 'nOwner', [childTodo.path]: 'nOwner'},
+  aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []
+ };
+ s.view.render();
+
+ const cardOf = p => s.root.querySelectorAll('.jv-card').find(c => c.dataset.todoPath === p);
+ const parentRow = () => cardOf(parentTodo.path).querySelector(':scope > .jv-card-row');
+
+ // Drop childTodo onto the middle of parentTodo -> placed under task:<parentPath> without touching card files.
+ parentRow().rect = {top: 100, height: 40};
+ await cardOf(childTodo.path).fire('dragstart');
+ const over = await parentRow().fire('dragover', {clientY: 120});
+ assert.equal(over.defaultPrevented, true);
+ await parentRow().fire('drop', {clientY: 120});
+
+ assert.equal(s.plugin.todos.mapMeta.placements[childTodo.path], 'task:' + parentTodo.path);
+ assert.equal(s.writes.filter(w => w.status || w.due).length, 0);
+ assert.ok(cardOf(parentTodo.path).querySelector(':scope > .jv-node-children').contains(cardOf(childTodo.path)), 'child card renders under parent card');
+ assert.equal(s.root.querySelectorAll('.jv-card').filter(c => c.dataset.todoPath === childTodo.path).length, 1, 'child card renders only once');
+
+ // Dropping parentTodo onto its own childTodo is blocked by DOM containment and cycle check.
+ await cardOf(parentTodo.path).fire('dragstart');
+ const selfCycle = await cardOf(childTodo.path).querySelector(':scope > .jv-card-row').fire('dragover', {clientY: 120});
+ assert.equal(selfCycle.defaultPrevented, false);
+ s.view.clearTodoDrag();
+ await s.view.applyMapDrop({kind: 'task', key: parentTodo.path, todo: parentTodo}, {kind: 'task', key: childTodo.path}, []);
+ assert.equal(s.plugin.todos.mapMeta.placements[parentTodo.path], 'nOwner', 'cycle guard preserves parent placement');
+
+ // Renaming parentTodo migrates task:<oldPath> placement on childTodo.
+ s.plugin.todos.rename = async (_t, nextTitle) => 'SnC/待办/课题与任务/' + nextTitle + '.md';
+ await s.view.renameTodo(parentTodo, '新父任务');
+ assert.equal(s.plugin.todos.mapMeta.placements[childTodo.path], 'task:SnC/待办/课题与任务/新父任务.md');
+
+ // If parentTodo is filtered out (e.g. marked done), childTodo falls back to its category instead of disappearing.
+ parentTodo.status = 'done';
+ s.view.render();
+ assert.ok(cardOf(childTodo.path), 'child card remains visible when parent card is filtered out');
 });

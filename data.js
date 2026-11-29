@@ -1,12 +1,12 @@
 'use strict';
 
 const SOURCES = {
-  journal: ['日志'], blog: ['Blogs'], experience: ['4-Resources/经验贴'],
+  journal: ['日志'], blog: ['core/Blogs', 'Blogs'], experience: ['4-Resources/经验贴'],
   handbook: ['4-Resources/手册', '2-Areas/技术栈', '2-Areas/设备与算力'], reading: ['读书笔记'], courses: ['课程', '2-Areas/学业/课程'],
   blux: ['2026-01-12 Blux Inc', '1-Projects/2026-01-12 Blux Inc']
 };
 const NOTE_KINDS = {
-  blog: { directory: 'Blogs', template: 'Blog模板' },
+  blog: { directory: 'core/Blogs', template: 'Blog模板' },
   experience: { directory: '4-Resources/经验贴', template: '经验帖模板' },
   handbook: { directory: '4-Resources/手册', template: '手册模板' },
   reading: { directory: '读书笔记', template: '读书笔记模板' },

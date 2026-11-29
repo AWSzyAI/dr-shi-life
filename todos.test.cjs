@@ -395,11 +395,30 @@ test('map notes file keeps placements and aliases, dropping unsafe entries', asy
   let stored = JSON.stringify({ nodes: [], placements: { '待办/生活/a.md': 'n1', '../x.md': 'n2' }, aliases: { root: '  总表 ', 'domain:blux': 'B', bad: 'x' } });
   m.app.vault.adapter = { exists: async () => true, read: async () => stored, write: async (p, body) => { stored = body; } };
   assert.deepEqual(await m.data.loadNotes(), []);
-  assert.deepEqual(m.data.mapMeta, { placements: { '待办/生活/a.md': 'n1' }, aliases: { root: '总表', 'domain:blux': 'B' }, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: [] });
+  assert.equal(m.data.mapHasCollapsed, false);
+  assert.equal(m.data.mapHasDoneRetention, false);
+  assert.deepEqual(m.data.mapMeta, { placements: { '待办/生活/a.md': 'n1' }, aliases: { root: '总表', 'domain:blux': 'B' }, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: [], collapsed: [], doneRetention: { scopes: {}, doneAt: {} } });
   m.data.mapMeta.aliases['category:生活/签证'] = '签证';
+  m.data.mapMeta.aliases['root:yelab'] = 'YeLab';
+  m.data.mapMeta.collapsed = ['domain:blux', 'note:n1', 'domain:blux', ''];
+  m.data.mapMeta.doneRetention = { scopes: { snc: { mode: 'manual', days: 7, cutoff: '', resetAt: 1700000000000, hidden: ['SnC/待办/a.md'] }, yelab: { mode: 'days', days: 14, cutoff: '', resetAt: 0, hidden: [] }, zenglab: { mode: 'manual', days: 7, cutoff: '', resetAt: 1700000000500, hidden: [] } }, doneAt: { 'SnC/待办/a.md': 1700000001000 } };
   await m.data.saveNotes([]);
-  assert.deepEqual(JSON.parse(stored).aliases, { root: '总表', 'domain:blux': 'B', 'category:生活/签证': '签证' });
+  assert.equal(m.data.mapHasCollapsed, true);
+  assert.equal(m.data.mapHasDoneRetention, true);
+  assert.deepEqual(JSON.parse(stored).aliases, { root: '总表', 'domain:blux': 'B', 'category:生活/签证': '签证', 'root:yelab': 'YeLab' });
   assert.deepEqual(JSON.parse(stored).placements, { '待办/生活/a.md': 'n1' });
+  assert.deepEqual(JSON.parse(stored).collapsed, ['domain:blux', 'note:n1']);
+  assert.deepEqual(JSON.parse(stored).doneRetention.scopes.snc, { mode: 'manual', days: 7, cutoff: '', resetAt: 1700000000000, hidden: ['SnC/待办/a.md'] });
+  assert.deepEqual(JSON.parse(stored).doneRetention.scopes.yelab, { mode: 'days', days: 14, cutoff: '', resetAt: 0, hidden: [] });
+  assert.deepEqual(JSON.parse(stored).doneRetention.scopes.zenglab, { mode: 'manual', days: 7, cutoff: '', resetAt: 1700000000500, hidden: [] });
+  // Second independent TodoData (simulating iPad) reloads the same vault JSON
+  const m2 = mockVault();
+  m2.app.vault.adapter = { exists: async () => true, read: async () => stored, write: async () => {} };
+  await m2.data.loadNotes();
+  assert.equal(m2.data.mapHasCollapsed, true);
+  assert.equal(m2.data.mapHasDoneRetention, true);
+  assert.deepEqual(m2.data.mapMeta.collapsed, ['domain:blux', 'note:n1']);
+  assert.equal(m2.data.mapMeta.doneRetention.scopes.snc.resetAt, 1700000000000);
 });
 
 test('deleteCategory only trashes an empty folder', async () => {
@@ -462,4 +481,192 @@ test('SnC cards load as SnC/<分类> under research, keep bare categories on dis
   assert.equal(created.path, 'SnC/待办/行政/新卡.md');
   const fresh = m.contents.get('SnC/待办/行政/新卡.md');
   assert.match(fresh, /category: "?行政"?\n/); assert.match(fresh, /output: "?产出\/行政\/新卡"?/);
+});
+
+test('timeline milestones interleave ordered undated stages without faking due dates', async () => {
+  const { buildTimelineEntries, parseTodo } = require('./todos.js');
+  const m = mockVault({
+    '待办/PhD-开题与选题/开题.md': '---\ntype: todo\nstatus: todo\nwindow: "2027-11 ~ 2028-02"\nstage_order: 30\n---\n# 博士开题\n',
+    '待办/PhD-开题与选题/中期.md': '---\ntype: todo\nstatus: todo\nwindow: "开题后 · 日期待定"\nstage_order: 40\n---\n# 中期考核\n',
+    '待办/PhD毕业后/毕业.md': '---\ntype: todo\nstatus: todo\nwindow: "2031-06"\nstage_order: 60\n---\n# 博士毕业\n',
+    '待办/PhD-轮转-3-Zeng/卡.md': '---\ntype: todo\nstatus: waiting\ndue: 2027-01-11\n---\n# 第三轮轮转卡\n',
+    '待办/生活/杂项.md': '---\ntype: todo\nstatus: todo\nbucket: fun\n---\n# 随缘杂项\n'
+  }, ['待办/PhD-开题与选题', '待办/PhD毕业后', '待办/PhD-轮转-3-Zeng', '待办/生活']);
+  const list = await m.data.list();
+  const { entries, datedCount, milestoneCount, undated } = buildTimelineEntries(list);
+  assert.equal(datedCount, 1);
+  assert.equal(milestoneCount, 3);
+  assert.deepEqual(entries.map(e => e.todo.title), ['第三轮轮转卡', '博士开题', '中期考核', '博士毕业']);
+  assert.equal(entries[1].todo.due, '');
+  assert.equal(entries[2].isSequence, true);
+  assert.deepEqual(undated.map(t => t.title), ['随缘杂项']);
+
+  const parsed = parseTodo('待办/PhD-开题与选题/开题.md', m.contents.get('待办/PhD-开题与选题/开题.md'));
+  await m.data.setTimeline(parsed, { window: '2027-12', stageOrder: 35 });
+  const updated = parseTodo('待办/PhD-开题与选题/开题.md', m.contents.get('待办/PhD-开题与选题/开题.md'));
+  assert.equal(updated.window, '2027-12');
+  assert.equal(updated.stageOrder, 35);
+  assert.equal(updated.due, '');
+});
+
+test('BluxOb cards load as first-class todos, support full frontmatter & H1 write-back, create canonical tasks, and reject symlinks or deletes', async () => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bluxob-fixture-'));
+  const { TodoData, bluxVaultFromRegistry, bluxHref, readBluxTasks } = require('./todos.js');
+  try {
+    const relA = '项目/Witness Engine/任务/机械鼠 - Deck 745/机械鼠 - Deck 745.md';
+    const folderA = path.join(root, '项目/Witness Engine/任务/机械鼠 - Deck 745');
+    await fs.mkdir(path.join(folderA, '产出'), { recursive: true });
+    await fs.writeFile(path.join(root, relA), '# 机械鼠关键点\n\n卡片：本地任务\n\n## 当前进度\n正文必须完整保留。\n');
+    await fs.writeFile(path.join(folderA, '产出', 'notes.md'), '# 无关产出\n');
+    await fs.symlink(folderA, path.join(root, '项目/Witness Engine/任务/Symlink'));
+
+    const relB = '项目/待归类/任务/Stanford 演示准备/Stanford 演示准备.md';
+    await fs.mkdir(path.join(root, '项目/待归类/任务/Stanford 演示准备'), { recursive: true });
+    await fs.writeFile(path.join(root, relB), '---\ntype: todo\nstatus: todo\ncategory: "待归类"\nsummary: "计时演练"\ndue: 2026-11-16\ncode: "B11"\n---\n# Stanford 演示准备\n\n原始正文。\n');
+
+    // Read check: ignores 产出/ and symlinks, parses full metadata and body.
+    const rawRead = await readBluxTasks(root, fs, path);
+    assert.equal(rawRead.available, true);
+    assert.equal(rawRead.tasks.length, 2);
+    const taskA = rawRead.tasks.find(t => t.bluxRel === relA);
+    const taskB = rawRead.tasks.find(t => t.bluxRel === relB);
+    assert.equal(taskA.title, '机械鼠关键点');
+    assert.equal(taskA.category, 'BluxOb/Witness Engine');
+    assert.equal(taskA.domain, 'blux');
+    assert.equal(taskA.href, bluxHref(relA));
+    assert.ok(taskA.detail.includes('正文必须完整保留'));
+    assert.equal(taskB.due, '2026-11-16');
+    assert.equal(taskB.code, 'B11');
+    assert.equal(taskB.summary, '计时演练');
+    assert.throws(() => bluxHref('../bad.md'));
+    const registryRoot = path.join(root, 'BluxOb');
+    assert.equal(bluxVaultFromRegistry({ vaults: { root: { path: registryRoot } } }, path), registryRoot);
+
+    // Unified TodoData with bluxRoot merges local + BluxOb and writes back safely.
+    const m = mockVault({
+      '待办/课程/本地卡.md': '---\ntype: todo\nstatus: todo\n---\n# 本地卡\n'
+    }, ['待办/课程']);
+    const data = new TodoData(m.app, { bluxRoot: root });
+    const all = await data.list();
+    assert.equal(all.length, 3);
+    const cardA = all.find(t => t.path === 'bluxob:' + relA);
+
+    await data.setMatrix(cardA, { importance: 88, urgency: 72 });
+    await data.setLabel(cardA, 'red');
+    await data.setDue(cardA, '2026-12-01');
+    await data.setBucket(cardA, 'must');
+    await data.setTimeline(cardA, { window: '2026-12', stageOrder: 15 });
+    await data.setStatus(cardA, 'doing');
+    const renamedPath = await data.rename(cardA, '机械鼠关键点 v2');
+    assert.equal(renamedPath, cardA.path, 'BluxOb rename keeps filename and Deck binding intact');
+
+    // Re-read from disk to confirm every edit persisted without losing body.
+    const reloaded = (await data.list()).find(t => t.path === cardA.path);
+    assert.equal(reloaded.title, '机械鼠关键点 v2');
+    assert.equal(reloaded.status, 'doing');
+    assert.equal(reloaded.due, '2026-12-01');
+    assert.equal(reloaded.window, '2026-12');
+    assert.equal(reloaded.stageOrder, 15);
+    assert.equal(reloaded.bucket, 'must');
+    assert.equal(reloaded.importance, 88);
+    assert.equal(reloaded.urgency, 72);
+    assert.equal(reloaded.label, 'red');
+    assert.ok(reloaded.detail.includes('正文必须完整保留'));
+
+    // Map placements preserve bluxob: paths in 导图节点.json.
+    let storedNotes = '';
+    m.app.vault.adapter = { exists: async () => Boolean(storedNotes), read: async () => storedNotes, write: async (_p, body) => { storedNotes = body; } };
+    data.mapMeta = { placements: { [cardA.path]: 'n1' }, aliases: {}, labels: [], domains: [], categoryDomains: { 'BluxOb/Witness Engine': 'research' }, order: {}, removedCategories: [], removedDomains: [] };
+    await data.saveNotes([{ id: 'n1', text: '挂点', parent: { kind: 'domain', key: 'blux' } }]);
+    await data.loadNotes();
+    assert.equal(data.mapMeta.placements[cardA.path], 'n1');
+    assert.equal(data.mapMeta.categoryDomains['BluxOb/Witness Engine'], 'research');
+
+    // Creating under BluxOb/<项目> writes canonical project task folder in BluxOb, never Dr.Shi.
+    const created = await data.create({ title: '新采集脚本', category: 'BluxOb/Witness Engine', summary: '实测采集', due: '2026-12-10', detail: '详细步骤' });
+    assert.equal(created.path, 'bluxob:项目/Witness Engine/任务/新采集脚本/新采集脚本.md');
+    const createdRaw = await fs.readFile(path.join(root, '项目/Witness Engine/任务/新采集脚本/新采集脚本.md'), 'utf8');
+    assert.ok(createdRaw.includes('# 新采集脚本'));
+    assert.ok(createdRaw.includes('due: 2026-12-10'));
+    assert.ok(!m.contents.has('待办/BluxOb/Witness Engine/新采集脚本.md'));
+
+    // Guardrails: no file delete, no cross-vault move, no symlink write.
+    await assert.rejects(data.delete(cardA), /归档/);
+    await assert.rejects(data.move(cardA, { category: '课程', orderedPaths: [cardA.path] }), /BluxOb/);
+    await assert.rejects(data.setStatus({ path: 'bluxob:项目/Witness Engine/任务/Symlink/机械鼠 - Deck 745.md' }, 'done'), /软链接/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('syncExternalRename updates H1 heading and migrates 导图节点.json paths when note is renamed in Obsidian', async () => {
+  const oldPath = '待办/wqy/硬卧12-01 14 11到深圳站.md';
+  const newPath = '待办/wqy/12-01 14_11深圳站.md';
+  const childPath = '待办/wqy/顺路买水.md';
+  const m = mockVault({
+    [newPath]: '---\ntype: todo\nstatus: todo\ncategory: "wqy"\nupdated: 2026-11-22\n---\n# 硬卧12-01 14 11到深圳站\n\n接人详情\n'
+  });
+  let mapRaw = JSON.stringify({
+    nodes: [{ id: 'n1', text: '提醒买水', parent: { kind: 'task', key: oldPath } }],
+    placements: { [oldPath]: 'domain:life', [childPath]: 'task:' + oldPath },
+    order: { 'category:wqy': ['task:' + oldPath], ['task:' + oldPath]: ['note:n1'] },
+    collapsed: ['task:' + oldPath],
+    doneRetention: { scopes: { all: { mode: 'days', days: 7, cutoff: '', resetAt: 0, hidden: [oldPath] } }, doneAt: { [oldPath]: 1700000000000 } }
+  });
+  m.app.vault.adapter = { exists: async () => true, read: async () => mapRaw, write: async (_p, body) => { mapRaw = body; } };
+
+  const file = m.app.vault.getAbstractFileByPath(newPath);
+  const changed = await m.data.syncExternalRename(file, oldPath);
+  assert.equal(changed, true);
+
+  // H1 synced to new filename while body is preserved
+  const parsed = parseTodo(newPath, m.contents.get(newPath));
+  assert.equal(parsed.title, '12-01 14_11深圳站');
+  assert.ok(parsed.detail.includes('接人详情'));
+
+  // All 导图节点.json references migrated to newPath
+  const savedMap = JSON.parse(mapRaw);
+  assert.equal(savedMap.placements[newPath], 'domain:life');
+  assert.equal(savedMap.placements[oldPath], undefined);
+  assert.equal(savedMap.placements[childPath], 'task:' + newPath);
+  assert.equal(savedMap.nodes[0].parent.key, newPath);
+  assert.deepEqual(savedMap.order['category:wqy'], ['task:' + newPath]);
+  assert.deepEqual(savedMap.order['task:' + newPath], ['note:n1']);
+  assert.deepEqual(savedMap.collapsed, ['task:' + newPath]);
+  assert.equal(savedMap.doneRetention.doneAt[newPath], 1700000000000);
+  assert.deepEqual(savedMap.doneRetention.scopes.all.hidden, [newPath]);
+
+  // Moving between folders with the SAME basename preserves custom H1 spacing
+  const movedPath = '待办/生活/12-01 14_11深圳站.md';
+  m.contents.set(movedPath, '---\ntype: todo\n---\n# 12-01 14_11 深圳站\n');
+  const movedFile = { path: movedPath, basename: '12-01 14_11深圳站', extension: 'md' };
+  await m.data.syncExternalRename(movedFile, newPath);
+  assert.equal(parseTodo(movedPath, m.contents.get(movedPath)).title, '12-01 14_11 深圳站');
+
+  // Even without rename event (e.g., renamed on iPad/Finder/before plugin reload), parseTodo detects stale H1 matching original output and uses renamed filename
+  const stale = parseTodo(
+    '待办/Default/成立“畴明(宁波)科技有限公司”.md',
+    '---\ntype: todo\noutput: "Agent/2-Agent生成/Default/成立WFOE(外商独资企业)Blux全资子公司“宁波畴明科技有限公司”"\n---\n# 成立WFOE(外商独资企业)Blux全资子公司“宁波畴明科技有限公司”\n\n正文\n'
+  );
+  assert.equal(stale.title, '成立“畴明(宁波)科技有限公司”');
+  // Punctuation/space H1 variants with the same skeleton still preserve the richer H1 display
+  const spaced = parseTodo('待办/PhD/在皮层flatmap上重画轴突.md', '---\ntype: todo\noutput: "Agent/2-Agent生成/PhD/在皮层flatmap上重画轴突"\n---\n# 在皮层 flatmap 上重画轴突\n');
+  assert.equal(spaced.title, '在皮层 flatmap 上重画轴突');
+});
+
+test('saveNotes and loadNotes preserve done: true on checked mindmap text nodes while omitting false/unset done', async () => {
+  const m = mockVault({});
+  let raw = '';
+  m.app.vault.adapter = { exists: async () => Boolean(raw), read: async () => raw, write: async (_p, body) => { raw = body; } };
+  await m.data.saveNotes([
+    { id: 'n1', text: '架构确认', parent: { kind: 'category', key: 'Blux' }, done: true },
+    { id: 'n2', text: '未完成节点', parent: { kind: 'note', key: 'n1' }, done: false }
+  ]);
+  const parsedJson = JSON.parse(raw);
+  assert.equal(parsedJson.nodes[0].done, true);
+  assert.equal('done' in parsedJson.nodes[1], false);
+  const loaded = await m.data.loadNotes();
+  assert.equal(loaded[0].done, true);
+  assert.equal('done' in loaded[1], false);
 });

@@ -9,7 +9,7 @@ class Node {
 test('Blux page creates from its heading and opens the new document in editing mode',async()=>{
  let active;class Modal {constructor(){this.contentEl=new Node();}open(){active=this;this.onOpen();}close(){this.onClose();}}
  const module={exports:{}},shell=class{};
- vm.runInNewContext(fs.readFileSync(__dirname+'/ui.js','utf8')+';module.exports={LifeView};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal,PluginSettingTab:shell,Notice:shell,setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{},console,setTimeout,clearTimeout});
+ vm.runInNewContext(require('./build.cjs').readUiBundle()+';module.exports={LifeView};',{module,require:()=>({Plugin:shell,ItemView:shell,Modal,PluginSettingTab:shell,Notice:shell,setIcon(){}}),__imageOrganizer:{},__imageData:{},__lifeData:{},__todoData:require('./todos.js'),__collectionData:{},__journalData:{},console,setTimeout,clearTimeout});
  const view=Object.create(module.exports.LifeView.prototype),calls=[],file={path:'1-Projects/2026-01-12 Blux Inc/会议记录.md'};
  view.plugin={data:{createNote:async(kind,title)=>{calls.push([kind,title]);return file;}}};
  view.app={vault:{getAbstractFileByPath:()=>({...file,extension:'md'})},workspace:{getLeaf:()=>({openFile:async(f,options)=>calls.push([f.path,options.state.mode])})}};

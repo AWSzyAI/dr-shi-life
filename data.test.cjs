@@ -14,7 +14,7 @@ function mockVault(initial = {}) {
     contents.set(path, content);
     return file;
   }
-  for (const directory of ['Blogs', '4-Resources/经验贴', '4-Resources/手册', '读书笔记']) files.set(directory, { path: directory, children: [] });
+  for (const directory of ['core/Blogs', 'Blogs', '4-Resources/经验贴', '4-Resources/手册', '读书笔记']) files.set(directory, { path: directory, children: [] });
   for (const [path, content] of Object.entries(initial)) add(path, content);
   const vault = {
     getAbstractFileByPath: path => files.get(path) || null,
@@ -37,8 +37,8 @@ test('snapshot restricts roots and sensitive paths, excludes homes and future jo
   const entries = [
     ['日志/2026/2000-01-02 Tue.md', 1], ['日志/2026/2000-01-01.md', 5], ['日志/2099/2099-12-31.md', 10],
     ['日志/2000-02-31.md', 1], ['日志/日记主页.md', 1], ['日志/Weekly/2000-W01.md', 1],
-    ['Blogs/Blog主页.md', 1], ['Blogs/旧文章.md', 2], ['Blogs/新文章.md', 8],
-    ['Blogs/.hidden/private.md', 99], ['Blogs/密钥/private.md', 99], ['Blogs/credentials/private.md', 99],
+    ['core/Blogs/Blog主页.md', 1], ['Blogs/旧文章.md', 2], ['core/Blogs/新文章.md', 8],
+    ['core/Blogs/.hidden/private.md', 99], ['core/Blogs/密钥/private.md', 99], ['core/Blogs/credentials/private.md', 99],
     ['4-Resources/经验贴/经验主页.md', 1], ['4-Resources/经验贴/经验.md', 1],
     ['4-Resources/手册/手册主页.md', 1], ['4-Resources/手册/手册.md', 1],
     ['课程/课程主页.md', 1], ['课程/课一.md', 1], ['2-Areas/学业/课程/课二.md', 2], ['M&L.md', 3],
@@ -66,7 +66,7 @@ test('create uses the selected template, replaces first visible H1 and adds life
 test('create retains unrelated template frontmatter and replaces lifecycle keys once', async () => {
   const { data, contents } = mockVault({ 'Obsidian/模板/Blog模板.md': '---\ntype: old\nstatus: old\ncreated: old\nupdated: old\ntags: [writing]\n---\n# Placeholder\n' });
   const file = await data.createNote('blog', '标题.md');
-  assert.equal(file.path, 'Blogs/标题.md');
+  assert.equal(file.path, 'core/Blogs/标题.md');
   const result = contents.get(file.path);
   assert.match(result, /tags: \[writing\]/);
   assert.equal((result.match(/^type:/gm) || []).length, 1);
@@ -83,10 +83,10 @@ test('create rejects unsafe names, traversal, newline injection and unsupported 
 });
 
 test('create rejects exact and case-insensitive collisions without reading or overwriting', async () => {
-  const { data, contents, reads } = mockVault({ 'Blogs/Existing.md': 'original' });
+  const { data, contents, reads } = mockVault({ 'core/Blogs/Existing.md': 'original' });
   await assert.rejects(data.createNote('blog', 'Existing'), /已存在/);
   await assert.rejects(data.createNote('blog', 'existing'), /已存在/);
-  assert.equal(contents.get('Blogs/Existing.md'), 'original');
+  assert.equal(contents.get('core/Blogs/Existing.md'), 'original');
   assert.deepEqual(reads, []);
 });
 
@@ -244,7 +244,7 @@ test('reading uses directory or book-title metadata, takes precedence over expre
   const readingPaths = [
     '读书笔记/没有书名号的读书笔记.md',
     '读书笔记/专题/深度阅读.md',
-    'Blogs/《思考，快与慢》.md',
+    'core/Blogs/《思考，快与慢》.md',
     '4-Resources/经验贴/《深度工作》实践.md',
     '4-Resources/手册/《学习之道》.md',
     '2-Areas/技术栈/Python《流畅的Python》.md',
@@ -254,10 +254,10 @@ test('reading uses directory or book-title metadata, takes precedence over expre
     '其他原始笔记/《一本书》.md'
   ];
   readingPaths.forEach((path, index) => add(path, 'never read this body', index + 1));
-  add('Blogs/普通随笔.md', '正文提及《一本书》，不应依据正文分到读书');
+  add('core/Blogs/普通随笔.md', '正文提及《一本书》，不应依据正文分到读书');
   const { collections, counts } = await data.snapshot();
   assert.deepEqual(collections.reading.map(f => f.path), [...readingPaths].reverse());
-  assert.deepEqual(collections.blog.map(f => f.path), ['Blogs/普通随笔.md']);
+  assert.deepEqual(collections.blog.map(f => f.path), ['core/Blogs/普通随笔.md']);
   assert.equal(collections.experience.length, 0);
   assert.equal(collections.handbook.length, 0);
   assert.deepEqual(collections.courses.map(f => f.path), ['课程/《生物学》.md']);

@@ -1,0 +1,242 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const kgMod = require('./knowledge-graph.js');
+const ideaMod = require('./ideas.js');
+const mindmapMod = require('./mindmap.js');
+const resourceMod = require('./resources.js');
+const todoService = require('./todos.js');
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+class Node {
+  constructor(tag = 'div', doc) {
+    this.tagName = tag.toUpperCase();
+    this.ownerDocument = doc || { createElement: t => new Node(t, this.ownerDocument) };
+    this.children = []; this.events = {}; this.attrs = {}; this.dataset = {};
+    this.className = ''; this._text = ''; this._value = ''; this.disabled = false;
+    this.isConnected = true; this.style = { setProperty(k, v) { this[k] = v; } };
+    const classes = () => this.className.split(/\s+/).filter(Boolean);
+    this.classList = {
+      contains: name => classes().includes(name),
+      add: (...names) => { this.className = [...new Set([...classes(), ...names])].join(' '); },
+      remove: (...names) => { this.className = classes().filter(name => !names.includes(name)).join(' '); },
+      toggle: (name, force) => { const on = force === undefined ? !this.classList.contains(name) : !!force; this.classList[on ? 'add' : 'remove'](name); return on; }
+    };
+  }
+  get parentNode() { return this.parentElement; }
+  get firstChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  get nextElementSibling() { const c = this.parentElement?.children || []; return c[c.indexOf(this) + 1] || null; }
+  appendChild(node) { return this.insertBefore(node, null); }
+  removeChild(node) { node.remove(); return node; }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  set textContent(value) { this.empty(); this._text = String(value); }
+  get value() { return this._value; }
+  set value(value) { this._value = String(value); }
+  append(node) { this.insertBefore(node, null); }
+  prepend(node) { this.insertBefore(node, this.children[0] || null); }
+  insertBefore(node, reference) {
+    if (node === reference) return node;
+    node.remove(); node.parentElement = this; node.isConnected = this.isConnected;
+    this.children.splice(reference === null ? this.children.length : this.children.indexOf(reference), 0, node);
+    return node;
+  }
+  remove() { if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1); this.parentElement = null; this.isConnected = false; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 800, bottom: 560, width: 800, height: 560 }; }
+  empty() { for (const c of this.children) c.parentElement = null; this.children = []; this._text = ''; }
+  setAttribute(key, value) { this.attrs[key] = String(value); if (key === 'class') this.className = String(value); }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  addEventListener(type, fn) { (this.events[type] ||= []).push(fn); }
+  getContext() { return null; }
+  all() { return this.children.flatMap(c => [c, ...c.all()]); }
+  matches(selector) {
+    if (selector.includes(',')) return selector.split(',').some(s => this.matches(s.trim()));
+    if (selector.startsWith('.')) return this.className.split(/\s+/).includes(selector.slice(1));
+    return this.tagName === selector.toUpperCase();
+  }
+  closest(selector) { return selector.split(',').some(s => this.matches(s.trim())) ? this : this.parentElement?.closest(selector); }
+  querySelector(selector) { return this.all().find(n => n.matches(selector)); }
+  querySelectorAll(selector) { return this.all().filter(n => n.matches(selector)); }
+  async fire(type, options = {}) {
+    const event = { target: this, preventDefault() {}, stopPropagation() {}, ...options };
+    for (const fn of this.events[type] || []) await fn(event);
+    await settle();
+  }
+}
+
+test('computeCiStatus flags direct challenges and propagates downstream dependency risk', () => {
+  const nodes = [
+    { id: 'A', title: 'Experiment', kind: 'evidence', mastery: 'understood', ci: { status: 'pass' } },
+    { id: 'B', title: 'Theory', kind: 'theory', mastery: 'unread', ci: { status: 'pass' } },
+    { id: 'C', title: 'Downstream Model', kind: 'evidence', mastery: 'unread', ci: { status: 'pass' } },
+    { id: 'D', title: 'Open Frontier', kind: 'frontier', mastery: 'unread', ci: { status: 'open' } }
+  ];
+  const edges = [
+    { from: 'A', to: 'B', type: 'challenges', label: 'contradicts' },
+    { from: 'B', to: 'C', type: 'supports', label: 'derived from' },
+    { from: 'C', to: 'D', type: 'opens', label: 'open q' }
+  ];
+  const ci = kgMod.computeCiStatus(nodes, edges);
+  assert.equal(ci.B.status, 'challenged');
+  assert.equal(ci.C.status, 'downstream-risk');
+  assert.deepEqual(ci.C.downstreamPaths, [['B', 'C']]);
+  assert.equal(ci.D.status, 'open');
+});
+
+test('KnowledgeGraphData loads, filters boundaries, updates mastery and saves resume state', async () => {
+  const sample = {
+    version: 1,
+    updated: '2026-11-25',
+    resume: { nodeId: 'N1', lastSection: 'S1', scrollRatio: 0.4, updatedAt: '2026-11-25' },
+    domains: [{ id: 'consciousness', label: '意识', color: '#8ab6e8' }],
+    nodes: [
+      { id: 'N1', title: '导论', domain: 'consciousness', kind: 'foundation', mastery: 'reading', progress: 40, lastSection: 'S1', notePath: '知识库/n1.md', x: 0, y: 0 },
+      { id: 'N2', title: '前沿问题', domain: 'consciousness', kind: 'frontier', mastery: 'unread', progress: 0, notePath: '知识库/n2.md', x: 120, y: 0 }
+    ],
+    edges: [{ from: 'N1', to: 'N2', type: 'opens', label: 'next' }]
+  };
+  const files = new Map([[kgMod.KGRAPH_PATH, JSON.stringify(sample)]]);
+  const vault = {
+    getAbstractFileByPath: p => files.has(p) ? { path: p, extension: 'json' } : null,
+    read: async f => files.get(f.path),
+    modify: async (f, txt) => { files.set(f.path, txt); },
+    create: async (p, txt) => { files.set(p, txt); return { path: p, extension: 'json' }; },
+    createFolder: async () => {}
+  };
+  const kg = new kgMod.KnowledgeGraphData({ vault });
+  let state = await kg.load();
+  assert.equal(state.nodes.length, 2);
+  assert.equal(state.recommendations[0].node.id, 'N1');
+
+  const frontierOnly = kgMod.filterGraphState(state, { scope: 'frontier' });
+  assert.deepEqual(frontierOnly.nodes.map(n => n.id), ['N2']);
+
+  state = await kg.updateNode(state, 'N1', { mastery: 'understood', lastSection: 'Done' });
+  assert.equal(state.nodes[0].progress, 100);
+  state = await kg.setResume(state, { nodeId: 'N2', lastSection: 'Intro', scrollRatio: 0.25 });
+  assert.equal(state.resume.nodeId, 'N2');
+  assert.equal(state.nodes[1].mastery, 'reading');
+});
+
+test('pilot 知识库/图谱/graph.json validates cleanly and LifeView renders kgraph & reader strip', async () => {
+  const realGraph = fs.readFileSync(path.resolve(__dirname, '../../../知识库/图谱/graph.json'), 'utf8');
+  const parsed = kgMod.normalizeGraph(JSON.parse(realGraph));
+  assert.ok(parsed.nodes.length >= 25);
+
+  const files = new Map([
+    [kgMod.KGRAPH_PATH, realGraph],
+    ['知识库/专题/COGITATE与AI意识判据边界.md', '# Title\n\nBody text'],
+    ['知识库/证据单元/CI-COGITATE-2025.md', '# CI Card\n\nAudit text']
+  ]);
+  const root = new Node();
+  const doc = { createElement: t => new Node(t, doc), createElementNS: (_ns, t) => new Node(t, doc), addEventListener() {}, removeEventListener() {} };
+  root.ownerDocument = doc;
+  const vault = {
+    getAbstractFileByPath: p => files.has(p) ? { path: p, basename: p.split('/').pop().replace(/\.md$/, ''), extension: p.split('.').pop() } : null,
+    getMarkdownFiles: () => [],
+    read: async f => files.get(f.path),
+    cachedRead: async f => files.get(f.path),
+    modify: async (f, c) => { files.set(f.path, c); },
+    create: async (p, c) => { files.set(p, c); return { path: p }; },
+    createFolder: async () => {}
+  };
+  const app = { vault, workspace: { getLeaf: () => ({ openFile: async () => {} }), openLinkText: async () => {} } };
+  const shell = class {};
+  const obsidian = {
+    Plugin: shell,
+    ItemView: class { constructor(leaf) { this.leaf = leaf; this.app = app; this.contentEl = root; } registerEvent() {} registerDomEvent() {} },
+    Modal: class { constructor(a) { this.app = a; this.contentEl = new Node('div', doc); this.modalEl = new Node('div', doc); } },
+    Menu: class { addItem() { return this; } addSeparator() { return this; } showAtMouseEvent() {} },
+    Notice: class {}, MarkdownRenderer: { async render(_a, md, el) { el.textContent = md; } },
+    Component: class { load() {} unload() {} }, setIcon() {}, PluginSettingTab: shell, Setting: shell
+  };
+  const ctx = {
+    module: { exports: {} }, exports: {}, console, setTimeout, clearTimeout,
+    requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ display: 'block' }), document: doc, window: { confirm: () => true },
+    require: id => { if (id === 'obsidian') return obsidian; throw new Error(id); },
+    __lifeData: { LifeData: shell, plainTitle: s => s }, __todoData: todoService,
+    __resourceData: resourceMod, __ideaData: ideaMod, __kgraphData: kgMod,
+    __mindmap: mindmapMod, __collectionData: { CollectionData: shell, normalizeCollectionURL: s => s },
+    __imageData: { ImageData: shell, isImagePath: () => false }, __imageOrganizer: { ImageOrganizer: shell },
+    __journalData: { JournalData: shell, journalText: s => s, journalExcerpt: s => s }
+  };
+  vm.runInNewContext(require('./build.cjs').readUiBundle() + '\nmodule.exports.LifeView = LifeView;', ctx);
+  const plugin = {
+    app, settings: { todoCollapsed: [], resourceCollapsed: [], ideaCollapsed: [], sidebarCollapsed: false },
+    ideas: new ideaMod.IdeaData(app), resources: new resourceMod.ResourceData(app), kgraph: new kgMod.KnowledgeGraphData(app),
+    private: {}, getDraft: () => '', setDraft: () => {},
+    data: { async snapshot() { return { counts: {}, notes: {} }; } },
+    todos: { async list() { return []; }, async loadNotes() { return []; } },
+    saveState: async () => {}, scheduleSaveState: () => {}
+  };
+  const view = new ctx.module.exports.LifeView({}, plugin);
+  await view.refresh();
+  view.navigate('kgraph');
+  const resumeTitle = root.querySelector('.jv-kg-resume-title');
+  const expectedNode = view.kgraphState.nodes.find(n => n.id === view.kgraphState.resume.nodeId);
+  assert.ok(expectedNode);
+  assert.equal(resumeTitle.textContent, expectedNode.title);
+  assert.ok(root.querySelectorAll('button').some(b => b.textContent.includes('自动排布')));
+
+  const resumeActions = root.querySelector('.jv-kg-resume-actions');
+  assert.ok(resumeActions);
+  const resumeBtn = resumeActions.querySelectorAll('button').find(b => b.textContent.includes('接着上次读'));
+  assert.ok(resumeBtn);
+  await resumeBtn.fire('click');
+  assert.equal(view.route, 'reader');
+  assert.ok(root.querySelector('.jv-kg-reader-strip'));
+  const copyBtn = root.querySelectorAll('button').find(b => b.textContent.includes('复制 Agent 提示词'));
+  assert.ok(copyBtn, 'reader header should include 复制 Agent 提示词 button');
+  await copyBtn.fire('click');
+  assert.ok(view.lastCopiedAgentPrompt.includes(expectedNode.notePath));
+  assert.ok(view.lastCopiedAgentPrompt.includes(expectedNode.id));
+});
+
+test('buildAgentPrompt formats path, graph neighbors, boundaries and wiki references', () => {
+  const state = kgMod.normalizeGraph({
+    version: 1,
+    domains: [{ id: 'optical_bci', label: '光学读写与 BCI', color: '#9b82cf' }],
+    nodes: [
+      { id: 'A', title: '显微镜基础', domain: 'optical_bci', kind: 'foundation', mastery: 'reading', progress: 30, lastSection: '1. 先记住三个公式', notePath: '课程/a.md', ciPath: '知识库/证据单元/CI-A.md', summary: '光学分辨率边界', boundary: { established: 'Rayleigh', open: '深层散射', myGap: '算采样率' }, ci: { status: 'warning', weakestLink: '欠采样' }, x: 0, y: 0 },
+      { id: 'B', title: '光学脑机接口', domain: 'optical_bci', kind: 'program', mastery: 'unread', notePath: '项目/b.md', x: 100, y: 0 }
+    ],
+    edges: [{ from: 'A', to: 'B', type: 'supports', label: '因果支撑' }]
+  });
+  const txt = kgMod.buildAgentPrompt({
+    vaultPath: '/Users/szy/Dr.Shi',
+    notePath: '课程/a.md',
+    title: '显微镜基础',
+    state,
+    node: state.nodes[0],
+    linkedPaths: ['课程/ImageJ.md', 'PhD/report.pdf']
+  });
+  assert.match(txt, /\/Users\/szy\/Dr\.Shi\/课程\/a\.md/);
+  assert.match(txt, /CI-A\.md/);
+  assert.match(txt, /项目\/b\.md/);
+  assert.match(txt, /课程\/ImageJ\.md/);
+  assert.match(txt, /PhD\/report\.pdf/);
+  assert.match(txt, /欠采样/);
+});
+
+test('expanded vault graph.json loads with >=80 nodes across 6 domains and auto-layout control', async () => {
+  const vaultRoot = path.resolve(__dirname, '../../..');
+  const raw = JSON.parse(fs.readFileSync(path.join(vaultRoot, kgMod.KGRAPH_PATH), 'utf8'));
+  const norm = kgMod.normalizeGraph(raw);
+  assert.ok(norm.nodes.length >= 80, `expected >= 80 nodes, got ${norm.nodes.length}`);
+  assert.equal(norm.domains.length, 6);
+  const idSet = new Set(norm.nodes.map(n => n.id));
+  for (const e of norm.edges) {
+    assert.ok(idSet.has(e.from), `missing edge.from ${e.from}`);
+    assert.ok(idSet.has(e.to), `missing edge.to ${e.to}`);
+  }
+  const css = fs.readFileSync(path.join(__dirname, 'styles.css'), 'utf8');
+  assert.ok(!/\.dr-life\s*\*[^}]*font-family:[^;}]*!important/i.test(css), 'wildcard font-family !important breaks MathJax');
+  assert.ok(!/mjx-container\s*\*[^}]*(font-family:\s*revert|line-height:\s*normal)/i.test(css), 'do not override MathJax internal font-family or line-height:0');
+  assert.ok(css.includes('mjx-container'), 'styles.css preserves MathJax container layout');
+  assert.ok(css.includes('.callout-title-inner'), 'styles.css resets callout-title-inner list/paragraph margins');
+});

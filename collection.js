@@ -203,7 +203,81 @@ class CollectionData {
   }
 }
 
-module.exports = { CollectionData, normalizeCollectionURL };
+function extractLinkTags(lines) {
+  const tags = [], seen = new Set();
+  for (const line of lines) {
+    for (const m of line.matchAll(/(?:^|[\s\u3000])#([^\s#.,;!?()[\]{}<>"']+)/g)) {
+      const t = m[1].trim();
+      if (t && !seen.has(t)) { seen.add(t); tags.push(t); }
+    }
+  }
+  return tags;
+}
+
+function parseLinkInput(raw) {
+  const rawLines = String(raw || '').split(/\r?\n/);
+  const tryStandalone = line => {
+    const c = String(line || '').trim().replace(/^<+|>+$/g, '');
+    if (!/^(?:https?:\/\/|www\.)\S+$/i.test(c)) return null;
+    try { return normalizeCollectionURL(c); } catch (_) { return null; }
+  };
+  const tryInline = token => {
+    const c = String(token || '').trim().replace(/^<+|>+$/g, '');
+    for (const candidate of [c, c.replace(/[),.;!?'"\]]+$/, '')]) {
+      if (!/^(?:https?:\/\/|www\.)/i.test(candidate)) continue;
+      try { return normalizeCollectionURL(candidate); } catch (_) {}
+    }
+    return null;
+  };
+
+  let url = null;
+  const rest = [];
+  for (const line of rawLines) {
+    if (!url) {
+      const hit = tryStandalone(line);
+      if (hit) { url = hit; continue; }
+    }
+    rest.push(line);
+  }
+
+  if (!url) {
+    rest.length = 0;
+    for (const line of rawLines) {
+      if (!url) {
+        const md = line.match(/\[([^\]]*)\]\(((?:https?:\/\/|www\.)[^)\s]+)\)/i);
+        const mdUrl = md ? tryStandalone(md[2]) : null;
+        if (mdUrl) {
+          url = mdUrl;
+          const kept = line.replace(md[0], md[1]).trim();
+          if (kept) rest.push(kept);
+          continue;
+        }
+        const inline = line.match(/((?:https?:\/\/|www\.)\S+)/i);
+        const inlineUrl = inline ? tryInline(inline[1]) : null;
+        if (inlineUrl) {
+          url = inlineUrl;
+          const kept = line.replace(inline[1], '').replace(/\s{2,}/g, ' ').trim();
+          if (kept) rest.push(kept);
+          continue;
+        }
+      }
+      rest.push(line);
+    }
+  }
+
+  if (!url) throw new Error('未检测到有效链接，请包含 http(s):// 或 www. 开头的网址。');
+
+  while (rest.length && !rest[0].trim()) rest.shift();
+  while (rest.length && !rest[rest.length - 1].trim()) rest.pop();
+
+  const title = rest.length ? rest[0].trim() : '';
+  const noteLines = rest.slice(1);
+  while (noteLines.length && !noteLines[0].trim()) noteLines.shift();
+  const notes = noteLines.join('\n').trimEnd();
+  return { url, title, notes, tags: extractLinkTags(rest) };
+}
+
+module.exports = { CollectionData, normalizeCollectionURL, parseLinkInput };
 
 
 
