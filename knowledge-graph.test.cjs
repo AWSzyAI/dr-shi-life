@@ -240,3 +240,120 @@ test('expanded vault graph.json loads with >=80 nodes across 6 domains and auto-
   assert.ok(css.includes('mjx-container'), 'styles.css preserves MathJax container layout');
   assert.ok(css.includes('.callout-title-inner'), 'styles.css resets callout-title-inner list/paragraph margins');
 });
+
+test('knowledge graph schema, top-level 总画布 toolbar button, node canvas, and disabled Excalidraw guard', async () => {
+  const normDefault = kgMod.normalizeGraph({ domains: [], nodes: [{ id: 'N1', title: 'Node 1' }], edges: [] });
+  assert.equal(normDefault.canvas, kgMod.KGRAPH_CANVAS_DEFAULT);
+  assert.equal(normDefault.nodes[0].canvas, '');
+
+  const normCustom = kgMod.normalizeGraph({
+    canvas: 'Excalidraw/自定义总画布.excalidraw.md',
+    domains: [{ id: 'd1', label: 'D1', color: '#5b9bd5' }],
+    nodes: [
+      { id: 'N1', title: 'Good', canvas: 'Excalidraw/节点/N1.excalidraw.md' },
+      { id: 'N2', title: 'Bad', canvas: '待办/非法.excalidraw.md' }
+    ],
+    edges: []
+  });
+  assert.equal(normCustom.canvas, 'Excalidraw/自定义总画布.excalidraw.md');
+  assert.equal(normCustom.nodes[0].canvas, 'Excalidraw/节点/N1.excalidraw.md');
+  assert.equal(normCustom.nodes[1].canvas, '');
+  const ser = JSON.parse(kgMod.serializeGraph(normCustom));
+  assert.equal(ser.canvas, 'Excalidraw/自定义总画布.excalidraw.md');
+  assert.equal(ser.nodes[0].canvas, 'Excalidraw/节点/N1.excalidraw.md');
+  assert.equal('canvas' in ser.nodes[1], false);
+
+  const files = new Map([[kgMod.KGRAPH_PATH, JSON.stringify({
+    version: 1,
+    domains: [{ id: 'd1', label: 'D1', color: '#5b9bd5' }],
+    nodes: [{ id: 'N1', title: '节点一', domain: 'd1', kind: 'foundation', mastery: 'unread', canvas: 'Excalidraw/节点/N1.excalidraw.md', x: 0, y: 0 }],
+    edges: []
+  })]]);
+  const openedLeaves = [];
+  const notices = [];
+  const root = new Node();
+  const doc = { createElement: t => new Node(t, doc), createElementNS: (_ns, t) => new Node(t, doc), addEventListener() {}, removeEventListener() {} };
+  root.ownerDocument = doc;
+  const vault = {
+    getAbstractFileByPath: p => files.has(p) ? { path: p, basename: p.split('/').pop().replace(/\.md$/, ''), extension: p.split('.').pop() } : null,
+    getMarkdownFiles: () => [],
+    read: async f => files.get(f.path),
+    cachedRead: async f => files.get(f.path),
+    modify: async (f, c) => { files.set(f.path, c); },
+    create: async (p, c) => { files.set(p, c); return { path: p, extension: 'md' }; },
+    createFolder: async () => {}
+  };
+  const app = {
+    vault,
+    plugins: { plugins: { 'obsidian-excalidraw-plugin': {} } },
+    workspace: {
+      getLeavesOfType: () => [],
+      getLeaf: mode => ({ openFile: async f => { openedLeaves.push({ mode, path: f.path }); } }),
+      revealLeaf: async () => {},
+      openLinkText: async () => {}
+    }
+  };
+  const shell = class {};
+  const obsidian = {
+    Plugin: shell,
+    ItemView: class { constructor(leaf) { this.leaf = leaf; this.app = app; this.contentEl = root; } registerEvent() {} registerDomEvent() {} },
+    Modal: class { constructor(a) { this.app = a; this.contentEl = new Node('div', doc); this.modalEl = new Node('div', doc); } },
+    Menu: class { addItem() { return this; } addSeparator() { return this; } showAtMouseEvent() {} },
+    Notice: class { constructor(msg) { notices.push(msg); } },
+    MarkdownRenderer: { async render(_a, md, el) { el.textContent = md; } },
+    Component: class { load() {} unload() {} }, setIcon() {}, PluginSettingTab: shell, Setting: shell
+  };
+  const ctx = {
+    module: { exports: {} }, exports: {}, console, setTimeout, clearTimeout,
+    requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ display: 'block' }), document: doc, window: { confirm: () => true },
+    require: id => { if (id === 'obsidian') return obsidian; throw new Error(id); },
+    __lifeData: { LifeData: shell, plainTitle: s => s }, __todoData: todoService,
+    __resourceData: resourceMod, __ideaData: ideaMod, __kgraphData: kgMod,
+    __mindmap: mindmapMod, __collectionData: { CollectionData: shell, normalizeCollectionURL: s => s },
+    __imageData: { ImageData: shell, isImagePath: () => false }, __imageOrganizer: { ImageOrganizer: shell },
+    __journalData: { JournalData: shell, journalText: s => s, journalExcerpt: s => s }
+  };
+  vm.runInNewContext(require('./build.cjs').readUiBundle() + '\nmodule.exports.LifeView = LifeView;', ctx);
+  const plugin = {
+    app, settings: { todoCollapsed: [], resourceCollapsed: [], ideaCollapsed: [], sidebarCollapsed: false },
+    ideas: new ideaMod.IdeaData(app), resources: new resourceMod.ResourceData(app), kgraph: new kgMod.KnowledgeGraphData(app),
+    private: {}, getDraft: () => '', setDraft: () => {},
+    data: { async snapshot() { return { counts: {}, notes: {} }; } },
+    todos: { async list() { return []; }, async loadNotes() { return []; } },
+    saveState: async () => {}, scheduleSaveState: () => {}
+  };
+  const view = new ctx.module.exports.LifeView({}, plugin);
+  await view.refresh();
+  view.navigate('kgraph');
+
+  const topCanvasBtn = root.querySelectorAll('button').find(b => b.textContent === '总画布');
+  assert.ok(topCanvasBtn, 'kgraph top toolbar should include 总画布 button');
+  await topCanvasBtn.fire('click');
+  assert.ok(files.has(kgMod.KGRAPH_CANVAS_DEFAULT), 'first click creates default Excalidraw canvas');
+  assert.ok(files.get(kgMod.KGRAPH_CANVAS_DEFAULT).includes('excalidraw-plugin: parsed'));
+  assert.deepEqual(openedLeaves.at(-1), { mode: 'tab', path: kgMod.KGRAPH_CANVAS_DEFAULT });
+  assert.equal(JSON.parse(files.get(kgMod.KGRAPH_PATH)).canvas, kgMod.KGRAPH_CANVAS_DEFAULT);
+
+  // Subsequent click opens existing file without overwriting custom edits.
+  files.set(kgMod.KGRAPH_CANVAS_DEFAULT, files.get(kgMod.KGRAPH_CANVAS_DEFAULT) + '\n# edited');
+  const splitCanvasBtn = root.querySelectorAll('button').find(b => b.getAttribute('aria-label') === '在分屏打开知识图谱总画布');
+  assert.ok(splitCanvasBtn);
+  await splitCanvasBtn.fire('click');
+  assert.ok(files.get(kgMod.KGRAPH_CANVAS_DEFAULT).endsWith('# edited'));
+  assert.deepEqual(openedLeaves.at(-1), { mode: 'split', path: kgMod.KGRAPH_CANVAS_DEFAULT });
+
+  // Node inspector shows 节点画布 button when node.canvas is set.
+  view.kgraphSelectedId = 'N1';
+  view.render();
+  const nodeCanvasBtn = root.querySelectorAll('button').find(b => b.textContent === '节点画布');
+  assert.ok(nodeCanvasBtn);
+  await nodeCanvasBtn.fire('click');
+  assert.ok(files.has('Excalidraw/节点/N1.excalidraw.md'));
+  assert.deepEqual(openedLeaves.at(-1), { mode: 'tab', path: 'Excalidraw/节点/N1.excalidraw.md' });
+
+  // Disabled obsidian-excalidraw-plugin gives explicit Notice without crashing.
+  app.plugins = { plugins: {} };
+  await topCanvasBtn.fire('click');
+  assert.ok(notices.some(msg => String(msg).includes('Excalidraw')));
+});

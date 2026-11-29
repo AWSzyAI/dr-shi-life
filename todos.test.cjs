@@ -670,3 +670,58 @@ test('saveNotes and loadNotes preserve done: true on checked mindmap text nodes 
   assert.equal(loaded[0].done, true);
   assert.equal('done' in loaded[1], false);
 });
+
+test('validCanvasPath, setCanvas, and ensureCanvas manage Excalidraw/待办 templates and POSIX frontmatter bindings', async () => {
+  const { validCanvasPath, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE } = require('./todos.js');
+  assert.equal(validCanvasPath('Excalidraw/待办/任务一.excalidraw.md'), 'Excalidraw/待办/任务一.excalidraw.md');
+  assert.equal(validCanvasPath('待办/生活/误放.excalidraw.md'), '');
+  assert.equal(validCanvasPath('C:\\Users\\szy\\Excalidraw\\a.excalidraw.md'), '');
+  assert.equal(validCanvasPath('/Users/szy/Excalidraw/a.excalidraw.md'), '');
+  assert.equal(validCanvasPath('Excalidraw/../待办/a.excalidraw.md'), '');
+  assert.equal(validCanvasPath('Excalidraw/待办/普通笔记.md'), '');
+
+  const cardPath = '待办/PhD/思考实验设计.md';
+  const card2Path = '待办/生活/思考实验设计.md';
+  const m = mockVault({
+    [cardPath]: '---\ntype: todo\nstatus: todo\ncategory: "PhD"\n---\n# 思考实验设计\n\n实验细节必须保留。\n',
+    [card2Path]: '---\ntype: todo\nstatus: todo\ncategory: "生活"\n---\n# 思考实验设计\n\n另一张同名卡。\n'
+  });
+
+  const list = await m.data.list();
+  const card1 = list.find(t => t.path === cardPath);
+  const card2 = list.find(t => t.path === card2Path);
+  assert.equal(card1.canvas, '');
+
+  // First ensureCanvas creates blank .excalidraw.md under Excalidraw/待办/ and writes frontmatter.
+  const first = await m.data.ensureCanvas(card1);
+  assert.equal(first.created, true);
+  assert.equal(first.updatedCard, true);
+  assert.equal(first.path, `${EXCALIDRAW_TODO_ROOT}/思考实验设计.excalidraw.md`);
+  assert.equal(m.contents.get(first.path), BLANK_EXCALIDRAW_TEMPLATE);
+  assert.ok(m.contents.get(first.path).includes('excalidraw-plugin: parsed'));
+  assert.ok(m.contents.get(first.path).includes('## Drawing'));
+  const reloaded1 = parseTodo(cardPath, m.contents.get(cardPath));
+  assert.equal(reloaded1.canvas, first.path);
+  assert.ok(reloaded1.detail.includes('实验细节必须保留。'));
+
+  // Second call on already-bound existing canvas does not overwrite custom drawing content.
+  m.contents.set(first.path, m.contents.get(first.path) + '\n# custom');
+  const second = await m.data.ensureCanvas(reloaded1);
+  assert.equal(second.created, false);
+  assert.equal(second.updatedCard, false);
+  assert.ok(m.contents.get(first.path).endsWith('# custom'));
+
+  // Different card with same title gets a non-colliding filename.
+  const third = await m.data.ensureCanvas(card2);
+  assert.equal(third.created, true);
+  assert.equal(third.path, `${EXCALIDRAW_TODO_ROOT}/思考实验设计 2.excalidraw.md`);
+
+  // Deleting canvas file on disk and calling ensureCanvas recreates at bound path.
+  await m.app.vault.trash({ path: first.path });
+  const recreated = await m.data.ensureCanvas(reloaded1);
+  assert.equal(recreated.created, true);
+  assert.equal(recreated.updatedCard, false);
+  assert.equal(recreated.path, first.path);
+
+  await assert.rejects(m.data.setCanvas(card1, '待办/PhD/illegal.excalidraw.md'), /Excalidraw/);
+});

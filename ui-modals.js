@@ -1,10 +1,10 @@
 'use strict';
 const {Plugin, ItemView, Modal, Menu, Notice, MarkdownRenderer, MarkdownRenderChild, Component, setIcon, PluginSettingTab, Setting} = require('obsidian');
 const {LifeData, plainTitle} = __lifeData;
-const {TodoData, DOMAINS, domainOf, STATUS_LABEL, BUCKETS, sortByPriority, urgencyOf, importanceOf, buildTimelineEntries, isBluxPath, isBluxCategory} = __todoData;
+const {TodoData, DOMAINS, domainOf, STATUS_LABEL, BUCKETS, sortByPriority, urgencyOf, importanceOf, buildTimelineEntries, isBluxPath, isBluxCategory, validCanvasPath, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE} = __todoData;
 const {ResourceData, RESOURCE_MAP_PATH, RESOURCE_PALETTE} = typeof __resourceData !== 'undefined' ? __resourceData : {};
 const {IdeaData, IDEA_ROOT, IDEA_NODES_PATH, IDEA_CARDS_DIR, IDEA_MAP_PATH, IDEA_PALETTE, IDEA_STAGES, IDEA_STAGE_LABEL, IDEA_ACTIVITIES, IDEA_ACTIVITY_LABEL, IDEA_PRIORITIES, isIdeaLive} = typeof __ideaData !== 'undefined' ? __ideaData : {};
-const {KnowledgeGraphData, KGRAPH_PATH, KG_MASTERY, KG_MASTERY_LABEL, KG_KIND_LABEL, KG_EDGE_LABEL, filterGraphState, buildAgentPrompt} = typeof __kgraphData !== 'undefined' ? __kgraphData : {};
+const {KnowledgeGraphData, KGRAPH_PATH, KGRAPH_CANVAS_DEFAULT, KG_MASTERY, KG_MASTERY_LABEL, KG_KIND_LABEL, KG_EDGE_LABEL, filterGraphState, buildAgentPrompt} = typeof __kgraphData !== 'undefined' ? __kgraphData : {};
 const {renderInlineMindmap, renderInlineLinks, tokenizeInlineLinks, openInlineLink} = typeof __mindmap !== 'undefined' ? __mindmap : {};
 const {stageBox, drawTreeLinks, installCanvasGestures, installTreeCanvas, createAddOverlay, placeAddOverlay, revealInCanvas, edgePanCanvas, openStageInput, parseOutlineText} = typeof __mapCanvas !== 'undefined' ? __mapCanvas : {};
 const {CollectionData, normalizeCollectionURL, parseLinkInput} = __collectionData;
@@ -58,7 +58,7 @@ function btn(parent, label, action, cls = 'life-btn', symbol) {
   b.type = 'button';
   if (symbol) icon(b, symbol);
   el(b, 'span', '', label);
-  b.addEventListener('click', () => Promise.resolve().then(action).catch(report));
+  b.addEventListener('click', event => Promise.resolve().then(() => action(event)).catch(report));
   return b;
 }
 function report(e) {
@@ -682,6 +682,28 @@ class TodoDetailModal extends Modal {
       btn(act, '从看板隐藏', () => { this.view.hideDoneCard(t, this.view.currentDoneScope()); this.close(); }, 'jv-btn is-quiet', 'eye-off');
     }
     if (t.status !== 'archived') btn(act, '归档', set('archived'), 'jv-btn is-quiet', 'archive');
+    const canvasGroup = el(act, 'div', 'jv-btn-split');
+    const canvasBtn = btn(canvasGroup, '思考画布', async e => {
+      if (canvasBtn.disabled) return;
+      canvasBtn.disabled = true;
+      try {
+        await this.view.openTodoCanvas(t, { split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) });
+        this.close();
+      } catch (err) { report(err); }
+      finally { canvasBtn.disabled = false; }
+    }, 'jv-btn is-quiet', 'pen-tool');
+    canvasBtn.title = t.canvas ? '打开思考画布：' + t.canvas : '创建并打开思考画布';
+    const canvasSplitBtn = btn(canvasGroup, '', async () => {
+      if (canvasSplitBtn.disabled) return;
+      canvasSplitBtn.disabled = true;
+      try {
+        await this.view.openTodoCanvas(t, { split: true });
+        this.close();
+      } catch (err) { report(err); }
+      finally { canvasSplitBtn.disabled = false; }
+    }, 'jv-btn is-quiet jv-btn-icon', 'columns-2');
+    canvasSplitBtn.setAttribute('aria-label', '在分屏打开思考画布');
+    canvasSplitBtn.title = '在分屏打开思考画布';
     if (isBlux) {
       btn(act, '在 BluxOb 打开原卡', () => { this.close(); this.view.openBluxTask(t); }, 'jv-btn is-quiet', 'external-link');
     } else {

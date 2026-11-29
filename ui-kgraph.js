@@ -62,6 +62,12 @@ const __kgraphViewMethods = {
       const b = btn(vSwitch, label, () => { if ((this.kgraphView || 'graph') !== id) { this.kgraphView = id; this.render(); } }, 'jv-view-tab' + (active ? ' is-active' : ''), sym);
       b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(active));
     }
+    const canvasGroup = el(actions, 'div', 'jv-btn-split');
+    const canvasBtn = btn(canvasGroup, '总画布', e => this.openKGraphCanvas({ split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report), 'jv-btn', 'pen-tool');
+    canvasBtn.title = '打开知识图谱总画布（Excalidraw）';
+    const canvasSplitBtn = btn(canvasGroup, '', () => this.openKGraphCanvas({ split: true }).catch(report), 'jv-btn jv-btn-icon', 'columns-2');
+    canvasSplitBtn.setAttribute('aria-label', '在分屏打开知识图谱总画布');
+    canvasSplitBtn.title = '在分屏打开知识图谱总画布';
 
     if (this.kgraphState?._error) {
       el(body, 'p', 'life-error', this.kgraphState._error);
@@ -790,6 +796,7 @@ const __kgraphViewMethods = {
     if (node.ciPath) btn(foot, '深度 CI 审计卡', () => this.openKGraphNodeReader(node, { useCi: true }), 'jv-btn', 'shield-check');
     if (node.notePath || node.ciPath) btn(foot, '复制 Agent 提示词', () => { this.copyAgentPromptForPath?.(node.notePath || node.ciPath, node).catch(report); }, 'jv-btn is-quiet', 'sparkles');
     if (node.notePath) btn(foot, '编辑原文', () => this.openFile(node.notePath), 'jv-btn is-quiet', 'pencil');
+    if (node.canvas) btn(foot, '节点画布', e => this.openKGraphCanvas({ nodeId: node.id, split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report), 'jv-btn is-quiet', 'pen-tool');
   },
 
   renderKGraphBoundaryList(host, state, filtered) {

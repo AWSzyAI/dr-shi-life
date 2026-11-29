@@ -343,6 +343,24 @@ const __todoData = (() => { const module = {exports:{}};
 const ROOT = '待办';
 const OUTPUT_ROOT = 'Agent/2-Agent生成';
 const NOTES_PATH = ROOT + '/导图节点.json';
+const EXCALIDRAW_ROOT = 'Excalidraw';
+const EXCALIDRAW_TODO_ROOT = EXCALIDRAW_ROOT + '/待办';
+const BLANK_EXCALIDRAW_TEMPLATE = [
+  '---',
+  '',
+  'excalidraw-plugin: parsed',
+  'tags: [excalidraw]',
+  '',
+  '---',
+  '==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: \'Decompress current Excalidraw file\'. For more info check in plugin settings under \'Saving\'',
+  '',
+  '',
+  '## Drawing',
+  '```compressed-json',
+  'N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkQAswYKDXgB6MQHNsYfpwBGAOlT0AtmIBeNCtlQbs6RmPry6uA4wC0KDDgLFLUTJ2lH8MTDHQ0YNMWHRJMRZFAEYADkUAZjIkT1UYRjAaBABtAF1ydCgoAGUAsD5QSXw8XOwNPkZOTExyHRgiACF0VABrEq5GXABhekx6fAQQAGIAMwnJkABfaaA==',
+  '```',
+  '%%'
+].join('\n');
 // SnC 轮转库的卡片：放在 SnC/待办/<分类>/，frontmatter 的 category 写裸分类名（SnC 自己的 Bases 表按它筛选），
 // output 相对 SnC 根目录（产出/…）。在看板里显示为分类「SnC/<分类>」。
 const SNC_PREFIX = 'SnC/', SNC_ROOT = 'SnC/待办', SNC_OUTPUT = 'SnC/产出';
@@ -424,6 +442,15 @@ function safePath(path, root) {
   return typeof path === 'string' && path.startsWith(root + '/') &&
     !/[\\\x00-\x1f\u2028\u2029]/.test(path) &&
     path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function validCanvasPath(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.trim();
+  if (!safePath(clean, EXCALIDRAW_ROOT)) return '';
+  if (!/\.excalidraw\.md$/i.test(clean)) return '';
+  if (clean.split('/').some(part => /[\\:*?"<>|#^[\]]/.test(part))) return '';
+  return clean;
 }
 
 function categoryFromPath(path) {
@@ -672,6 +699,7 @@ function parseTodo(path, raw) {
     summary: fields.summary || detail.split(/\r?\n/).find(l => l.trim()) || '',
     due: validDue(fields.due), window: validWindow(fields.window), stageOrder: validOrder(fields.stage_order), order: validOrder(fields.order), bucket: BUCKET_IDS.includes(fields.bucket) ? fields.bucket : '', importance: validImportance(fields.importance), urgency: validImportance(fields.urgency), label: /^[\w-]{1,40}$/.test(fields.label || '') ? fields.label : '', code: fields.code || '', priority: fields.priority === 'high' ? 'high' : '',
     output: snc ? (fields.output ? (fields.output.startsWith(SNC_PREFIX) ? fields.output : SNC_PREFIX + fields.output) : `${SNC_OUTPUT}/${category.slice(SNC_PREFIX.length)}/${name}`) : (fields.output || `${OUTPUT_ROOT}/${category}/${name}`),
+    canvas: validCanvasPath(fields.canvas),
     created: fields.created || '', updated: fields.updated || '', detail
   };
 }
@@ -1323,6 +1351,51 @@ class TodoData {
       setFields(`# ${base}\n\n来源待办：[[${source}]]\n\n${detail}${detail && !detail.endsWith('\n') ? '\n' : ''}`,
         { type: 'todo-output', status: 'draft', created: today(), updated: today() }));
   }
+
+  async setCanvas(todo, canvasPath = '') {
+    const clean = canvasPath ? validCanvasPath(canvasPath) : '';
+    if (canvasPath && !clean) throw new Error('画布路径必须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件。');
+    await this.processCard(todo.path, raw => setFields(raw, { canvas: clean, updated: today() }));
+    todo.canvas = clean;
+    todo.updated = today();
+    return clean;
+  }
+
+  async ensureCanvas(todo) {
+    if (!todo?.path) throw new Error('待办卡片无效。');
+    const vault = this.app.vault;
+    const existingBound = validCanvasPath(todo.canvas);
+    let target = existingBound;
+    if (!target) {
+      const base = cleanName(todo.title || todo.name || '未命名');
+      await this.ensureFolder(EXCALIDRAW_TODO_ROOT);
+      for (let n = 1; ; n++) {
+        const name = n === 1 ? base : `${base} ${n}`;
+        const candidate = `${EXCALIDRAW_TODO_ROOT}/${name}.excalidraw.md`;
+        if (!vault.getAbstractFileByPath(candidate)) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+    let created = false;
+    const hit = vault.getAbstractFileByPath(target);
+    if (hit) {
+      if (Array.isArray(hit.children)) throw new Error('画布路径已被目录占用：' + target);
+    } else {
+      const folder = target.split('/').slice(0, -1).join('/');
+      if (folder) await this.ensureFolder(folder);
+      try {
+        await vault.create(target, BLANK_EXCALIDRAW_TEMPLATE);
+        created = true;
+      } catch (err) {
+        if (!vault.getAbstractFileByPath(target)) throw err;
+      }
+    }
+    const updatedCard = existingBound !== target;
+    if (updatedCard) await this.setCanvas(todo, target);
+    return { path: target, created, updatedCard };
+  }
 }
 
 
@@ -1393,6 +1466,7 @@ function parseBluxTodo(rel, raw, group, projectTask) {
     code: fields.code || '',
     priority: fields.priority === 'high' ? 'high' : '',
     output,
+    canvas: validCanvasPath(fields.canvas),
     created: fields.created || '',
     updated: fields.updated || '',
     detail
@@ -1500,7 +1574,7 @@ async function listBluxObTasks() {
   }
 }
 
-module.exports = { BLUX_PREFIX, BLUX_CAT_PREFIX, isBluxPath, isBluxCategory, bluxRelative, bluxVaultFromRegistry, bluxHref, parseBluxTodo, readBluxTasks, listBluxObTasks, SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, buildTimelineEntries, parseWindowAnchor, validWindow, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };
+module.exports = { BLUX_PREFIX, BLUX_CAT_PREFIX, isBluxPath, isBluxCategory, bluxRelative, bluxVaultFromRegistry, bluxHref, parseBluxTodo, readBluxTasks, listBluxObTasks, SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, buildTimelineEntries, parseWindowAnchor, validWindow, validCanvasPath, EXCALIDRAW_ROOT, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };
 
 return module.exports; })();
 const __resourceData = (() => { const module = {exports:{}};
@@ -2346,6 +2420,33 @@ const __kgraphData = (() => { const module = {exports:{}};
 
 // 知识图谱与 Neuroscience CI 数据层：仅读取 知识库/图谱/graph.json，避免全库扫描。
 const KGRAPH_PATH = '知识库/图谱/graph.json';
+const KGRAPH_CANVAS_DEFAULT = 'Excalidraw/知识图谱总画布.excalidraw.md';
+const BLANK_EXCALIDRAW_TEMPLATE = [
+  '---',
+  '',
+  'excalidraw-plugin: parsed',
+  'tags: [excalidraw]',
+  '',
+  '---',
+  '==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: \'Decompress current Excalidraw file\'. For more info check in plugin settings under \'Saving\'',
+  '',
+  '',
+  '## Drawing',
+  '```compressed-json',
+  'N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkQAswYKDXgB6MQHNsYfpwBGAOlT0AtmIBeNCtlQbs6RmPry6uA4wC0KDDgLFLUTJ2lH8MTDHQ0YNMWHRJMRZFAEYADkUAZjIkT1UYRjAaBABtAF1ydCgoAGUAsD5QSXw8XOwNPkZOTExyHRgiACF0VABrEq5GXABhekx6fAQQAGIAMwnJkABfaaA==',
+  '```',
+  '%%'
+].join('\n');
+
+function validKgCanvasPath(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.trim();
+  if (!clean.startsWith('Excalidraw/') || /[\\\x00-\x1f\u2028\u2029]/.test(clean)) return '';
+  if (!/\.excalidraw\.md$/i.test(clean)) return '';
+  const parts = clean.split('/');
+  if (parts.some(p => !p || p === '.' || p === '..' || /[\\:*?"<>|#^[\]]/.test(p))) return '';
+  return clean;
+}
 
 const KG_MASTERY = [
   { id: 'unread', label: '未读' },
@@ -2504,6 +2605,7 @@ function normalizeGraph(raw) {
       readMinutes: Math.max(1, Math.min(180, Number(item?.readMinutes) || 12)),
       notePath: String(item?.notePath || '').trim(),
       ciPath: String(item?.ciPath || '').trim(),
+      canvas: validKgCanvasPath(item?.canvas),
       summary: cleanText(item?.summary, 400),
       boundary: {
         established: cleanText(item?.boundary?.established, 400),
@@ -2546,6 +2648,7 @@ function normalizeGraph(raw) {
     version: Number.isInteger(raw?.version) ? raw.version : 1,
     updated: cleanText(raw?.updated, 20),
     about: cleanText(raw?.about, 240),
+    canvas: validKgCanvasPath(raw?.canvas) || KGRAPH_CANVAS_DEFAULT,
     resume,
     domains,
     nodes: hydratedNodes,
@@ -2568,6 +2671,10 @@ function serializeGraph(state) {
       notePath: n.notePath || ''
     };
     if (n.ciPath) out.ciPath = n.ciPath;
+    if (n.canvas) {
+      const nodeCanvas = validKgCanvasPath(n.canvas);
+      if (nodeCanvas) out.canvas = nodeCanvas;
+    }
     out.summary = n.summary || '';
     out.boundary = {
       established: n.boundary?.established || '',
@@ -2589,6 +2696,7 @@ function serializeGraph(state) {
     version: state.version || 1,
     updated: state.updated || new Date().toISOString().slice(0, 10),
     about: state.about || 'Dr.Shi 知识图谱与 Neuroscience CI 唯一真源索引。',
+    canvas: validKgCanvasPath(state.canvas) || KGRAPH_CANVAS_DEFAULT,
     resume: state.resume || null,
     domains: state.domains || [],
     nodes: cleanNodes,
@@ -2654,6 +2762,7 @@ class KnowledgeGraphData {
     } catch (err) {
       throw new Error(`知识图谱 JSON 格式损坏（${this.path}）：${err.message}`);
     }
+    this._diskHasCanvas = Boolean(validKgCanvasPath(raw?.canvas));
     this._cache = normalizeGraph(raw);
     return this._cache;
   }
@@ -2671,6 +2780,7 @@ class KnowledgeGraphData {
       await vault.create(this.path, payload);
     }
     const next = normalizeGraph(JSON.parse(payload));
+    this._diskHasCanvas = true;
     this._cache = next;
     return next;
   }
@@ -2686,6 +2796,11 @@ class KnowledgeGraphData {
       node.progress = clampProgress(patch.progress, node.mastery);
     }
     if (patch.lastSection !== undefined) node.lastSection = cleanText(patch.lastSection, 160);
+    if (patch.canvas !== undefined) {
+      const clean = patch.canvas ? validKgCanvasPath(patch.canvas) : '';
+      if (patch.canvas && !clean) throw new Error('画布路径必须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件。');
+      node.canvas = clean;
+    }
     if (patch.myGap !== undefined) {
       node.boundary = node.boundary || {};
       node.boundary.myGap = cleanText(patch.myGap, 400);
@@ -2714,6 +2829,43 @@ class KnowledgeGraphData {
       }
     }
     return this.save(state);
+  }
+
+  async ensureCanvas(state, { nodeId = '' } = {}) {
+    const vault = this.app.vault;
+    const node = nodeId ? (state?.nodes || []).find(n => n.id === nodeId) : null;
+    if (nodeId && !node) throw new Error('找不到知识节点：' + nodeId);
+    const nodeFallback = node ? `Excalidraw/知识图谱/${cleanText(node.id + '-' + node.title, 70).replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim()}.excalidraw.md` : '';
+    const target = node
+      ? (validKgCanvasPath(node.canvas) || nodeFallback)
+      : (validKgCanvasPath(state?.canvas) || KGRAPH_CANVAS_DEFAULT);
+    let created = false;
+    const hit = vault.getAbstractFileByPath(target);
+    if (hit) {
+      if (Array.isArray(hit.children)) throw new Error('画布路径已被目录占用：' + target);
+    } else {
+      const folder = target.split('/').slice(0, -1).join('/');
+      if (folder) await this.ensureFolder(folder);
+      try {
+        await vault.create(target, BLANK_EXCALIDRAW_TEMPLATE);
+        created = true;
+      } catch (err) {
+        if (!vault.getAbstractFileByPath(target)) throw err;
+      }
+    }
+    if (state && !state._error) {
+      let dirty = false;
+      if (!node && (!this._diskHasCanvas || validKgCanvasPath(state.canvas) !== target)) {
+        state.canvas = target;
+        dirty = true;
+      }
+      if (node && validKgCanvasPath(node.canvas) !== target) {
+        node.canvas = target;
+        dirty = true;
+      }
+      if (dirty) await this.save(state);
+    }
+    return { path: target, created };
   }
 }
 
@@ -2780,6 +2932,7 @@ function buildAgentPrompt({ vaultPath = '', notePath = '', title = '', state = n
 
 module.exports = {
   KGRAPH_PATH,
+  KGRAPH_CANVAS_DEFAULT,
   KG_MASTERY,
   KG_MASTERY_IDS,
   KG_MASTERY_LABEL,
@@ -5931,10 +6084,10 @@ module.exports = {
 return module.exports; })();
 const {Plugin, ItemView, Modal, Menu, Notice, MarkdownRenderer, MarkdownRenderChild, Component, setIcon, PluginSettingTab, Setting} = require('obsidian');
 const {LifeData, plainTitle} = __lifeData;
-const {TodoData, DOMAINS, domainOf, STATUS_LABEL, BUCKETS, sortByPriority, urgencyOf, importanceOf, buildTimelineEntries, isBluxPath, isBluxCategory} = __todoData;
+const {TodoData, DOMAINS, domainOf, STATUS_LABEL, BUCKETS, sortByPriority, urgencyOf, importanceOf, buildTimelineEntries, isBluxPath, isBluxCategory, validCanvasPath, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE} = __todoData;
 const {ResourceData, RESOURCE_MAP_PATH, RESOURCE_PALETTE} = typeof __resourceData !== 'undefined' ? __resourceData : {};
 const {IdeaData, IDEA_ROOT, IDEA_NODES_PATH, IDEA_CARDS_DIR, IDEA_MAP_PATH, IDEA_PALETTE, IDEA_STAGES, IDEA_STAGE_LABEL, IDEA_ACTIVITIES, IDEA_ACTIVITY_LABEL, IDEA_PRIORITIES, isIdeaLive} = typeof __ideaData !== 'undefined' ? __ideaData : {};
-const {KnowledgeGraphData, KGRAPH_PATH, KG_MASTERY, KG_MASTERY_LABEL, KG_KIND_LABEL, KG_EDGE_LABEL, filterGraphState, buildAgentPrompt} = typeof __kgraphData !== 'undefined' ? __kgraphData : {};
+const {KnowledgeGraphData, KGRAPH_PATH, KGRAPH_CANVAS_DEFAULT, KG_MASTERY, KG_MASTERY_LABEL, KG_KIND_LABEL, KG_EDGE_LABEL, filterGraphState, buildAgentPrompt} = typeof __kgraphData !== 'undefined' ? __kgraphData : {};
 const {renderInlineMindmap, renderInlineLinks, tokenizeInlineLinks, openInlineLink} = typeof __mindmap !== 'undefined' ? __mindmap : {};
 const {stageBox, drawTreeLinks, installCanvasGestures, installTreeCanvas, createAddOverlay, placeAddOverlay, revealInCanvas, edgePanCanvas, openStageInput, parseOutlineText} = typeof __mapCanvas !== 'undefined' ? __mapCanvas : {};
 const {CollectionData, normalizeCollectionURL, parseLinkInput} = __collectionData;
@@ -5988,7 +6141,7 @@ function btn(parent, label, action, cls = 'life-btn', symbol) {
   b.type = 'button';
   if (symbol) icon(b, symbol);
   el(b, 'span', '', label);
-  b.addEventListener('click', () => Promise.resolve().then(action).catch(report));
+  b.addEventListener('click', event => Promise.resolve().then(() => action(event)).catch(report));
   return b;
 }
 function report(e) {
@@ -6612,6 +6765,28 @@ class TodoDetailModal extends Modal {
       btn(act, '从看板隐藏', () => { this.view.hideDoneCard(t, this.view.currentDoneScope()); this.close(); }, 'jv-btn is-quiet', 'eye-off');
     }
     if (t.status !== 'archived') btn(act, '归档', set('archived'), 'jv-btn is-quiet', 'archive');
+    const canvasGroup = el(act, 'div', 'jv-btn-split');
+    const canvasBtn = btn(canvasGroup, '思考画布', async e => {
+      if (canvasBtn.disabled) return;
+      canvasBtn.disabled = true;
+      try {
+        await this.view.openTodoCanvas(t, { split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) });
+        this.close();
+      } catch (err) { report(err); }
+      finally { canvasBtn.disabled = false; }
+    }, 'jv-btn is-quiet', 'pen-tool');
+    canvasBtn.title = t.canvas ? '打开思考画布：' + t.canvas : '创建并打开思考画布';
+    const canvasSplitBtn = btn(canvasGroup, '', async () => {
+      if (canvasSplitBtn.disabled) return;
+      canvasSplitBtn.disabled = true;
+      try {
+        await this.view.openTodoCanvas(t, { split: true });
+        this.close();
+      } catch (err) { report(err); }
+      finally { canvasSplitBtn.disabled = false; }
+    }, 'jv-btn is-quiet jv-btn-icon', 'columns-2');
+    canvasSplitBtn.setAttribute('aria-label', '在分屏打开思考画布');
+    canvasSplitBtn.title = '在分屏打开思考画布';
     if (isBlux) {
       btn(act, '在 BluxOb 打开原卡', () => { this.close(); this.view.openBluxTask(t); }, 'jv-btn is-quiet', 'external-link');
     } else {
@@ -7127,6 +7302,7 @@ const __todoViewMethods = {
       card.dataset.kind = 'task';
       const row = el(card, 'div', 'jv-card-row'), heading = el(row, 'h3', 'jv-card-title');
       btn(heading, t.title, open, 'jv-card-open');
+      this.appendTodoCanvasButton(row, t);
       if (t.due) el(row, 'span', 'jv-card-due', dueLabel(t.due));
       btn(row, '', open, 'jv-card-detail', 'panel-right-open').setAttribute('aria-label', '打开详情：' + t.title);
       if (isOpen(t)) {
@@ -7170,12 +7346,42 @@ const __todoViewMethods = {
     const foot = el(card, 'div', 'jv-card-foot');
     el(foot, 'span', 'jv-pill is-' + t.status, STATUS_LABEL[t.status]);
     if (t.code) el(foot, 'span', 'jv-card-code', t.code);
+    this.appendTodoCanvasButton(foot, t);
     if (isOpen(t)) {
       const done = btn(foot, '', async () => { done.disabled = true; try { await this.changeTodoStatus(t, 'done'); } catch (e) { done.disabled = false; report(e); } }, 'jv-check', 'check');
       done.setAttribute('aria-label', '完成：' + t.title);
       done.title = '标为完成';
     }
     return card;
+  },
+
+  appendTodoCanvasButton(parent, t) {
+    if (!t?.canvas) return null;
+    const canvasBtn = btn(parent, '', e => {
+      e?.stopPropagation?.();
+      this.openTodoCanvas(t, { split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report);
+    }, 'jv-card-canvas', 'pen-tool');
+    canvasBtn.setAttribute('aria-label', '打开思考画布：' + t.title);
+    canvasBtn.title = '思考画布：' + t.canvas;
+    return canvasBtn;
+  },
+
+  openTimelineTodo(event, todo) {
+    if (event?.target?.closest?.('.jv-canvas-dot')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openTodoCanvas(todo, { split: event.ctrlKey || event.metaKey || event.altKey }).catch(report);
+      return;
+    }
+    new TodoDetailModal(this, todo).open();
+  },
+
+  addTimelineCanvasBadge(item, todo) {
+    if (!todo?.canvas) return;
+    const badge = el(item, 'span', 'jv-canvas-dot');
+    badge.title = '打开思考画布：' + todo.canvas;
+    badge.setAttribute('aria-label', '打开思考画布：' + todo.title);
+    icon(badge, 'pen-tool');
   },
 
   openBluxTask(t) {
@@ -7897,7 +8103,7 @@ const __todoViewMethods = {
       onAddChild: () => this.mapAdd('child'),
       el, btn
     }));
-    const controls = '.jv-check,.jv-col-toggle,.jv-map-fold,.jv-node-fold,.jv-note-convert,.jv-map-add,.jv-icon-btn,.jv-map-zoom,.jv-card-detail,.jv-map-input,.jv-inline-link';
+    const controls = '.jv-check,.jv-col-toggle,.jv-map-fold,.jv-node-fold,.jv-note-convert,.jv-map-add,.jv-icon-btn,.jv-map-zoom,.jv-card-detail,.jv-card-canvas,.jv-map-input,.jv-inline-link';
     map.addEventListener('click', event => { if (!active() || event.target.closest(controls)) return; event.stopPropagation(); event.preventDefault(); this.mapSelect(event.target.closest('[data-kind]')); map.focus({preventScroll: true}); }, true);
     map.addEventListener('paste', event => { if (!active() || event.target?.closest?.('input,textarea,.jv-map-input')) return; const node = this.mapSelected(); if (!node) return; const text = event.clipboardData?.getData?.('text/plain') || ''; if (!text.trim()) return; event.preventDefault(); this.pasteMapNodes(node, text).catch(report); });
     map.addEventListener('dblclick', event => { if (!active() || event.target.closest(controls)) return; const node = event.target.closest('[data-kind]'); if (!node) return; event.preventDefault(); this.mapSelect(node); this.mapEdit(); });
@@ -8778,6 +8984,8 @@ const __todoViewMethods = {
       menu.addItem(i => i.setTitle('恢复为未完成').setIcon('rotate-ccw').onClick(() => this.changeTodoStatus(todo, 'todo').catch(report)));
       menu.addSeparator();
     }
+    menu.addItem(i => i.setTitle(todo.canvas ? '打开思考画布' : '创建思考画布').setIcon('pen-tool').onClick(() => this.openTodoCanvas(todo).catch(report)));
+    menu.addItem(i => i.setTitle('分屏打开思考画布').setIcon('columns-2').onClick(() => this.openTodoCanvas(todo, { split: true }).catch(report)));
     menu.addItem(i => i.setTitle('打开卡片详情').setIcon('panel-right-open').onClick(() => new TodoDetailModal(this, todo).open()));
     if (event?.clientX != null) menu.showAtMouseEvent(event);
     else { const r = this.findMapNode({kind: 'task', key: todo.path})?.getBoundingClientRect(); menu.showAtPosition({x: r?.left || 0, y: r?.bottom || 0}); }
@@ -8892,10 +9100,11 @@ const __todoViewMethods = {
             el(date, 'strong', '', todo.due.slice(5)); el(date, 'span', '', dueLabel(todo.due));
             events = el(row, 'div', 'life-timeline-events');
           }
-          const item = btn(events, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event ' + dueTone(todo.due));
+          const item = btn(events, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event ' + dueTone(todo.due));
           item.dataset.todoPath = todo.path;
           el(item, 'span', 'life-timeline-event-title', todo.title);
           el(item, 'span', 'life-timeline-event-meta', `${todo.category} · ${STATUS_LABEL[todo.status]}`);
+          this.addTimelineCanvasBadge(item, todo);
         } else {
           const mKey = 'm:' + (todo.window || ('#' + todo.stageOrder));
           if (dayKey !== mKey) {
@@ -8906,10 +9115,11 @@ const __todoViewMethods = {
             el(date, 'span', '', '必然节点');
             events = el(row, 'div', 'life-timeline-events');
           }
-          const item = btn(events, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event is-milestone');
+          const item = btn(events, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event is-milestone');
           item.dataset.todoPath = todo.path;
           el(item, 'span', 'life-timeline-event-title', todo.title);
           el(item, 'span', 'life-timeline-event-meta', `${todo.category} · ${STATUS_LABEL[todo.status]}`);
+          this.addTimelineCanvasBadge(item, todo);
         }
       }
       if (undated.length) this.undatedBuckets(target, undated);
@@ -8934,10 +9144,11 @@ const __todoViewMethods = {
       el(head, 'span', 'life-bucket-count', String(items.length));
       const list = el(group, 'div', 'life-timeline-events life-bucket-list');
       for (const todo of items) {
-        const wrap = el(list, 'div', 'life-bucket-item'), item = btn(wrap, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event');
+        const wrap = el(list, 'div', 'life-bucket-item'), item = btn(wrap, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event');
         item.dataset.todoPath = todo.path; item.draggable = true;
         el(item, 'span', 'life-timeline-event-title', todo.title);
         el(item, 'span', 'life-timeline-event-meta', todo.category);
+        this.addTimelineCanvasBadge(item, todo);
         item.addEventListener('dragstart', event => { this.draggedBucketTodo = todo; event.dataTransfer?.setData?.('text/plain', todo.path); item.classList.add('is-dragging'); });
         item.addEventListener('dragend', () => { this.draggedBucketTodo = null; item.classList.remove('is-dragging'); clear(); });
         if (!bucket.id) {
@@ -10536,6 +10747,12 @@ const __kgraphViewMethods = {
       const b = btn(vSwitch, label, () => { if ((this.kgraphView || 'graph') !== id) { this.kgraphView = id; this.render(); } }, 'jv-view-tab' + (active ? ' is-active' : ''), sym);
       b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(active));
     }
+    const canvasGroup = el(actions, 'div', 'jv-btn-split');
+    const canvasBtn = btn(canvasGroup, '总画布', e => this.openKGraphCanvas({ split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report), 'jv-btn', 'pen-tool');
+    canvasBtn.title = '打开知识图谱总画布（Excalidraw）';
+    const canvasSplitBtn = btn(canvasGroup, '', () => this.openKGraphCanvas({ split: true }).catch(report), 'jv-btn jv-btn-icon', 'columns-2');
+    canvasSplitBtn.setAttribute('aria-label', '在分屏打开知识图谱总画布');
+    canvasSplitBtn.title = '在分屏打开知识图谱总画布';
 
     if (this.kgraphState?._error) {
       el(body, 'p', 'life-error', this.kgraphState._error);
@@ -11264,6 +11481,7 @@ const __kgraphViewMethods = {
     if (node.ciPath) btn(foot, '深度 CI 审计卡', () => this.openKGraphNodeReader(node, { useCi: true }), 'jv-btn', 'shield-check');
     if (node.notePath || node.ciPath) btn(foot, '复制 Agent 提示词', () => { this.copyAgentPromptForPath?.(node.notePath || node.ciPath, node).catch(report); }, 'jv-btn is-quiet', 'sparkles');
     if (node.notePath) btn(foot, '编辑原文', () => this.openFile(node.notePath), 'jv-btn is-quiet', 'pencil');
+    if (node.canvas) btn(foot, '节点画布', e => this.openKGraphCanvas({ nodeId: node.id, split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report), 'jv-btn is-quiet', 'pen-tool');
   },
 
   renderKGraphBoundaryList(host, state, filtered) {
@@ -12696,6 +12914,76 @@ class LifeView extends ItemView {
       return;
     }
     await this.app.workspace.getLeaf('tab').openFile(file, editing ? { state: { mode: 'source' } } : undefined);
+  }
+
+  isExcalidrawEnabled() {
+    const plugins = this.app?.plugins;
+    return Boolean(plugins?.plugins?.['obsidian-excalidraw-plugin'] || plugins?.enabledPlugins?.has?.('obsidian-excalidraw-plugin'));
+  }
+
+  assertExcalidrawEnabled() {
+    if (!this.isExcalidrawEnabled()) {
+      throw new Error('请先在 Obsidian「设置 → 第三方插件」启用 Excalidraw（obsidian-excalidraw-plugin）插件后再打开画布。');
+    }
+  }
+
+  async openExcalidrawFile(path, { split = false } = {}) {
+    this.assertExcalidrawEnabled();
+    const clean = typeof validCanvasPath === 'function' ? validCanvasPath(path) : '';
+    if (!clean) throw new Error(`画布路径无效（须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件）：${path}`);
+    const file = this.app.vault.getAbstractFileByPath(clean);
+    if (!file || !('extension' in file)) throw new Error(`找不到画布文件：${clean}`);
+    const ws = this.app.workspace;
+    const existing = [
+      ...(ws.getLeavesOfType?.('excalidraw') || []),
+      ...(ws.getLeavesOfType?.('markdown') || [])
+    ].find(l => l.view?.file?.path === file.path);
+    if (existing && !split) {
+      await ws.revealLeaf?.(existing);
+      return existing;
+    }
+    const leaf = ws.getLeaf?.(split ? 'split' : 'tab') || ws.getLeaf?.();
+    await leaf.openFile(file);
+    await ws.revealLeaf?.(leaf);
+    return leaf;
+  }
+
+  async openTodoCanvas(todo, { split = false } = {}) {
+    this.assertExcalidrawEnabled();
+    if (!todo?.path) throw new Error('待办卡片无效。');
+    if (typeof this.plugin?.todos?.ensureCanvas !== 'function') throw new Error('待办画布服务尚未就绪。');
+    this.todoMutating = true;
+    this.ignoredTodoModifyPath = todo.path;
+    clearTimeout(this.todoModifyIgnoreTimer);
+    this.pendingRefresh = false;
+    clearTimeout(this.refreshTimer);
+    const position = this.captureTodoPosition?.(todo);
+    try {
+      const res = await this.plugin.todos.ensureCanvas(todo);
+      if (res?.path) todo.canvas = res.path;
+      await this.openExcalidrawFile(res.path, { split });
+      if (res?.created) new Notice('已创建思考画布：' + res.path);
+      if (res?.updatedCard && typeof this.render === 'function') {
+        this.render();
+        this.restoreTodoPosition?.(position);
+      }
+      return res;
+    } finally {
+      this.todoMutating = false;
+      this.pendingRefresh = false;
+      this.todoModifyIgnoreTimer = setTimeout(() => { if (this.ignoredTodoModifyPath === todo.path) this.ignoredTodoModifyPath = null; }, 1500);
+      this.todoModifyIgnoreTimer?.unref?.();
+    }
+  }
+
+  async openKGraphCanvas({ split = false, nodeId = '' } = {}) {
+    this.assertExcalidrawEnabled();
+    if (typeof this.plugin?.kgraph?.ensureCanvas !== 'function') throw new Error('知识图谱画布服务尚未就绪。');
+    this.ignoreModifyPath?.(KGRAPH_PATH, 1500);
+    const res = await this.plugin.kgraph.ensureCanvas(this.kgraphState, { nodeId });
+    await this.openExcalidrawFile(res.path, { split });
+    if (res?.created) new Notice('已创建知识图谱画布：' + res.path);
+    return res;
   }
 
   async readFile(path, back = this.route) {

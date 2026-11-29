@@ -2,6 +2,33 @@
 
 // 知识图谱与 Neuroscience CI 数据层：仅读取 知识库/图谱/graph.json，避免全库扫描。
 const KGRAPH_PATH = '知识库/图谱/graph.json';
+const KGRAPH_CANVAS_DEFAULT = 'Excalidraw/知识图谱总画布.excalidraw.md';
+const BLANK_EXCALIDRAW_TEMPLATE = [
+  '---',
+  '',
+  'excalidraw-plugin: parsed',
+  'tags: [excalidraw]',
+  '',
+  '---',
+  '==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: \'Decompress current Excalidraw file\'. For more info check in plugin settings under \'Saving\'',
+  '',
+  '',
+  '## Drawing',
+  '```compressed-json',
+  'N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkQAswYKDXgB6MQHNsYfpwBGAOlT0AtmIBeNCtlQbs6RmPry6uA4wC0KDDgLFLUTJ2lH8MTDHQ0YNMWHRJMRZFAEYADkUAZjIkT1UYRjAaBABtAF1ydCgoAGUAsD5QSXw8XOwNPkZOTExyHRgiACF0VABrEq5GXABhekx6fAQQAGIAMwnJkABfaaA==',
+  '```',
+  '%%'
+].join('\n');
+
+function validKgCanvasPath(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.trim();
+  if (!clean.startsWith('Excalidraw/') || /[\\\x00-\x1f\u2028\u2029]/.test(clean)) return '';
+  if (!/\.excalidraw\.md$/i.test(clean)) return '';
+  const parts = clean.split('/');
+  if (parts.some(p => !p || p === '.' || p === '..' || /[\\:*?"<>|#^[\]]/.test(p))) return '';
+  return clean;
+}
 
 const KG_MASTERY = [
   { id: 'unread', label: '未读' },
@@ -160,6 +187,7 @@ function normalizeGraph(raw) {
       readMinutes: Math.max(1, Math.min(180, Number(item?.readMinutes) || 12)),
       notePath: String(item?.notePath || '').trim(),
       ciPath: String(item?.ciPath || '').trim(),
+      canvas: validKgCanvasPath(item?.canvas),
       summary: cleanText(item?.summary, 400),
       boundary: {
         established: cleanText(item?.boundary?.established, 400),
@@ -202,6 +230,7 @@ function normalizeGraph(raw) {
     version: Number.isInteger(raw?.version) ? raw.version : 1,
     updated: cleanText(raw?.updated, 20),
     about: cleanText(raw?.about, 240),
+    canvas: validKgCanvasPath(raw?.canvas) || KGRAPH_CANVAS_DEFAULT,
     resume,
     domains,
     nodes: hydratedNodes,
@@ -224,6 +253,10 @@ function serializeGraph(state) {
       notePath: n.notePath || ''
     };
     if (n.ciPath) out.ciPath = n.ciPath;
+    if (n.canvas) {
+      const nodeCanvas = validKgCanvasPath(n.canvas);
+      if (nodeCanvas) out.canvas = nodeCanvas;
+    }
     out.summary = n.summary || '';
     out.boundary = {
       established: n.boundary?.established || '',
@@ -245,6 +278,7 @@ function serializeGraph(state) {
     version: state.version || 1,
     updated: state.updated || new Date().toISOString().slice(0, 10),
     about: state.about || 'Dr.Shi 知识图谱与 Neuroscience CI 唯一真源索引。',
+    canvas: validKgCanvasPath(state.canvas) || KGRAPH_CANVAS_DEFAULT,
     resume: state.resume || null,
     domains: state.domains || [],
     nodes: cleanNodes,
@@ -310,6 +344,7 @@ class KnowledgeGraphData {
     } catch (err) {
       throw new Error(`知识图谱 JSON 格式损坏（${this.path}）：${err.message}`);
     }
+    this._diskHasCanvas = Boolean(validKgCanvasPath(raw?.canvas));
     this._cache = normalizeGraph(raw);
     return this._cache;
   }
@@ -327,6 +362,7 @@ class KnowledgeGraphData {
       await vault.create(this.path, payload);
     }
     const next = normalizeGraph(JSON.parse(payload));
+    this._diskHasCanvas = true;
     this._cache = next;
     return next;
   }
@@ -342,6 +378,11 @@ class KnowledgeGraphData {
       node.progress = clampProgress(patch.progress, node.mastery);
     }
     if (patch.lastSection !== undefined) node.lastSection = cleanText(patch.lastSection, 160);
+    if (patch.canvas !== undefined) {
+      const clean = patch.canvas ? validKgCanvasPath(patch.canvas) : '';
+      if (patch.canvas && !clean) throw new Error('画布路径必须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件。');
+      node.canvas = clean;
+    }
     if (patch.myGap !== undefined) {
       node.boundary = node.boundary || {};
       node.boundary.myGap = cleanText(patch.myGap, 400);
@@ -370,6 +411,43 @@ class KnowledgeGraphData {
       }
     }
     return this.save(state);
+  }
+
+  async ensureCanvas(state, { nodeId = '' } = {}) {
+    const vault = this.app.vault;
+    const node = nodeId ? (state?.nodes || []).find(n => n.id === nodeId) : null;
+    if (nodeId && !node) throw new Error('找不到知识节点：' + nodeId);
+    const nodeFallback = node ? `Excalidraw/知识图谱/${cleanText(node.id + '-' + node.title, 70).replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim()}.excalidraw.md` : '';
+    const target = node
+      ? (validKgCanvasPath(node.canvas) || nodeFallback)
+      : (validKgCanvasPath(state?.canvas) || KGRAPH_CANVAS_DEFAULT);
+    let created = false;
+    const hit = vault.getAbstractFileByPath(target);
+    if (hit) {
+      if (Array.isArray(hit.children)) throw new Error('画布路径已被目录占用：' + target);
+    } else {
+      const folder = target.split('/').slice(0, -1).join('/');
+      if (folder) await this.ensureFolder(folder);
+      try {
+        await vault.create(target, BLANK_EXCALIDRAW_TEMPLATE);
+        created = true;
+      } catch (err) {
+        if (!vault.getAbstractFileByPath(target)) throw err;
+      }
+    }
+    if (state && !state._error) {
+      let dirty = false;
+      if (!node && (!this._diskHasCanvas || validKgCanvasPath(state.canvas) !== target)) {
+        state.canvas = target;
+        dirty = true;
+      }
+      if (node && validKgCanvasPath(node.canvas) !== target) {
+        node.canvas = target;
+        dirty = true;
+      }
+      if (dirty) await this.save(state);
+    }
+    return { path: target, created };
   }
 }
 
@@ -436,6 +514,7 @@ function buildAgentPrompt({ vaultPath = '', notePath = '', title = '', state = n
 
 module.exports = {
   KGRAPH_PATH,
+  KGRAPH_CANVAS_DEFAULT,
   KG_MASTERY,
   KG_MASTERY_IDS,
   KG_MASTERY_LABEL,

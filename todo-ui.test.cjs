@@ -1304,3 +1304,74 @@ test('a task card can be dropped onto another task card as its child node, migra
  s.view.render();
  assert.ok(cardOf(childTodo.path), 'child card remains visible when parent card is filtered out');
 });
+
+test('todo cards and detail modal support Excalidraw canvas creation, direct open, split view, and disabled-plugin notice', async () => {
+ const unbound = todo({path: '待办/Blux/画布测试.md', title: '画布测试', canvas: ''});
+ const bound = todo({path: '待办/Blux/已绑定画布.md', title: '已绑定画布', canvas: 'Excalidraw/待办/已绑定画布.excalidraw.md'});
+ const s = setup([unbound, bound]);
+ const files = new Map([
+  [unbound.path, '---\ntype: todo\nstatus: todo\ncategory: "Blux"\n---\n# 画布测试\n'],
+  [bound.path, '---\ntype: todo\nstatus: todo\ncategory: "Blux"\ncanvas: "Excalidraw/待办/已绑定画布.excalidraw.md"\n---\n# 已绑定画布\n'],
+  ['Excalidraw/待办/已绑定画布.excalidraw.md', service.BLANK_EXCALIDRAW_TEMPLATE]
+ ]);
+ const openedLeaves = [];
+ s.view.app.vault = {
+  getAbstractFileByPath: p => files.has(p) ? {path: p, extension: p.split('.').pop()} : null,
+  create: async (p, c) => { files.set(p, c); return {path: p, extension: 'md'}; },
+  createFolder: async () => {},
+  process: async (f, fn) => { const next = fn(files.get(f.path)); files.set(f.path, next); return next; }
+ };
+ s.view.app.workspace = {
+  getLeavesOfType: () => [],
+  getLeaf: mode => ({openFile: async f => { openedLeaves.push({mode, path: f.path}); }}),
+  revealLeaf: async () => {}
+ };
+ s.view.app.plugins = {plugins: {'obsidian-excalidraw-plugin': {}}};
+ s.plugin.todos.file = p => ({path: p, extension: 'md'});
+ s.plugin.todos.app = s.view.app;
+ s.plugin.todos.ensureFolder = service.TodoData.prototype.ensureFolder;
+ s.plugin.todos.processCard = service.TodoData.prototype.processCard;
+ s.plugin.todos.invalidate = () => {};
+ s.plugin.todos.setCanvas = service.TodoData.prototype.setCanvas;
+ s.plugin.todos.ensureCanvas = service.TodoData.prototype.ensureCanvas;
+
+ s.view.render();
+ const cardOf = p => s.root.querySelectorAll('.jv-card').find(c => c.dataset.todoPath === p);
+ assert.equal(cardOf(unbound.path).querySelector('.jv-card-canvas'), undefined, 'unbound card should not render canvas badge');
+ const badge = cardOf(bound.path).querySelector('.jv-card-canvas');
+ assert.ok(badge, 'bound card renders lightweight canvas badge');
+
+ // Clicking card canvas badge opens canvas directly without opening TodoDetailModal.
+ await badge.fire('click');
+ assert.equal(s.opened.length, 0);
+ assert.deepEqual(openedLeaves.at(-1), {mode: 'tab', path: 'Excalidraw/待办/已绑定画布.excalidraw.md'});
+
+ // Clicking 思考画布 in TodoDetailModal creates canvas under Excalidraw/待办/, binds frontmatter, opens in tab, and renders badge.
+ const modal = new s.api.TodoDetailModal(s.view, unbound);
+ modal.open(); await modal.ready;
+ const canvasBtn = modal.contentEl.all().find(n => n.tagName === 'BUTTON' && n.textContent === '思考画布');
+ assert.ok(canvasBtn, 'TodoDetailModal renders 思考画布 button');
+ await canvasBtn.fire('click');
+ assert.equal(unbound.canvas, 'Excalidraw/待办/画布测试.excalidraw.md');
+ assert.ok(files.has('Excalidraw/待办/画布测试.excalidraw.md'));
+ assert.deepEqual(openedLeaves.at(-1), {mode: 'tab', path: 'Excalidraw/待办/画布测试.excalidraw.md'});
+ assert.equal(modal.closed, true);
+ assert.ok(cardOf(unbound.path).querySelector('.jv-card-canvas'), 'badge appears after binding');
+
+ // Split button opens in split pane.
+ const modal2 = new s.api.TodoDetailModal(s.view, bound);
+ modal2.open(); await modal2.ready;
+ const splitBtn = modal2.contentEl.all().find(n => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === '在分屏打开思考画布');
+ assert.ok(splitBtn);
+ await splitBtn.fire('click');
+ assert.deepEqual(openedLeaves.at(-1), {mode: 'split', path: 'Excalidraw/待办/已绑定画布.excalidraw.md'});
+
+ // Disabled obsidian-excalidraw-plugin shows explicit notice without crashing.
+ s.view.app.plugins = {plugins: {}};
+ const modal3 = new s.api.TodoDetailModal(s.view, bound);
+ modal3.open(); await modal3.ready;
+ const errBtn = modal3.contentEl.all().find(n => n.tagName === 'BUTTON' && n.textContent === '思考画布');
+ await errBtn.fire('click');
+ assert.ok(s.notices.some(msg => String(msg).includes('Excalidraw')));
+ assert.equal(modal3.closed, undefined);
+});

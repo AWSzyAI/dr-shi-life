@@ -709,6 +709,76 @@ class LifeView extends ItemView {
     await this.app.workspace.getLeaf('tab').openFile(file, editing ? { state: { mode: 'source' } } : undefined);
   }
 
+  isExcalidrawEnabled() {
+    const plugins = this.app?.plugins;
+    return Boolean(plugins?.plugins?.['obsidian-excalidraw-plugin'] || plugins?.enabledPlugins?.has?.('obsidian-excalidraw-plugin'));
+  }
+
+  assertExcalidrawEnabled() {
+    if (!this.isExcalidrawEnabled()) {
+      throw new Error('请先在 Obsidian「设置 → 第三方插件」启用 Excalidraw（obsidian-excalidraw-plugin）插件后再打开画布。');
+    }
+  }
+
+  async openExcalidrawFile(path, { split = false } = {}) {
+    this.assertExcalidrawEnabled();
+    const clean = typeof validCanvasPath === 'function' ? validCanvasPath(path) : '';
+    if (!clean) throw new Error(`画布路径无效（须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件）：${path}`);
+    const file = this.app.vault.getAbstractFileByPath(clean);
+    if (!file || !('extension' in file)) throw new Error(`找不到画布文件：${clean}`);
+    const ws = this.app.workspace;
+    const existing = [
+      ...(ws.getLeavesOfType?.('excalidraw') || []),
+      ...(ws.getLeavesOfType?.('markdown') || [])
+    ].find(l => l.view?.file?.path === file.path);
+    if (existing && !split) {
+      await ws.revealLeaf?.(existing);
+      return existing;
+    }
+    const leaf = ws.getLeaf?.(split ? 'split' : 'tab') || ws.getLeaf?.();
+    await leaf.openFile(file);
+    await ws.revealLeaf?.(leaf);
+    return leaf;
+  }
+
+  async openTodoCanvas(todo, { split = false } = {}) {
+    this.assertExcalidrawEnabled();
+    if (!todo?.path) throw new Error('待办卡片无效。');
+    if (typeof this.plugin?.todos?.ensureCanvas !== 'function') throw new Error('待办画布服务尚未就绪。');
+    this.todoMutating = true;
+    this.ignoredTodoModifyPath = todo.path;
+    clearTimeout(this.todoModifyIgnoreTimer);
+    this.pendingRefresh = false;
+    clearTimeout(this.refreshTimer);
+    const position = this.captureTodoPosition?.(todo);
+    try {
+      const res = await this.plugin.todos.ensureCanvas(todo);
+      if (res?.path) todo.canvas = res.path;
+      await this.openExcalidrawFile(res.path, { split });
+      if (res?.created) new Notice('已创建思考画布：' + res.path);
+      if (res?.updatedCard && typeof this.render === 'function') {
+        this.render();
+        this.restoreTodoPosition?.(position);
+      }
+      return res;
+    } finally {
+      this.todoMutating = false;
+      this.pendingRefresh = false;
+      this.todoModifyIgnoreTimer = setTimeout(() => { if (this.ignoredTodoModifyPath === todo.path) this.ignoredTodoModifyPath = null; }, 1500);
+      this.todoModifyIgnoreTimer?.unref?.();
+    }
+  }
+
+  async openKGraphCanvas({ split = false, nodeId = '' } = {}) {
+    this.assertExcalidrawEnabled();
+    if (typeof this.plugin?.kgraph?.ensureCanvas !== 'function') throw new Error('知识图谱画布服务尚未就绪。');
+    this.ignoreModifyPath?.(KGRAPH_PATH, 1500);
+    const res = await this.plugin.kgraph.ensureCanvas(this.kgraphState, { nodeId });
+    await this.openExcalidrawFile(res.path, { split });
+    if (res?.created) new Notice('已创建知识图谱画布：' + res.path);
+    return res;
+  }
+
   async readFile(path, back = this.route) {
     await this.commitNavigationState({ route: 'reader', previewPath: path, previousRoute: back });
   }

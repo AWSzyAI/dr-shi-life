@@ -84,6 +84,7 @@ const __todoViewMethods = {
       card.dataset.kind = 'task';
       const row = el(card, 'div', 'jv-card-row'), heading = el(row, 'h3', 'jv-card-title');
       btn(heading, t.title, open, 'jv-card-open');
+      this.appendTodoCanvasButton(row, t);
       if (t.due) el(row, 'span', 'jv-card-due', dueLabel(t.due));
       btn(row, '', open, 'jv-card-detail', 'panel-right-open').setAttribute('aria-label', '打开详情：' + t.title);
       if (isOpen(t)) {
@@ -127,12 +128,42 @@ const __todoViewMethods = {
     const foot = el(card, 'div', 'jv-card-foot');
     el(foot, 'span', 'jv-pill is-' + t.status, STATUS_LABEL[t.status]);
     if (t.code) el(foot, 'span', 'jv-card-code', t.code);
+    this.appendTodoCanvasButton(foot, t);
     if (isOpen(t)) {
       const done = btn(foot, '', async () => { done.disabled = true; try { await this.changeTodoStatus(t, 'done'); } catch (e) { done.disabled = false; report(e); } }, 'jv-check', 'check');
       done.setAttribute('aria-label', '完成：' + t.title);
       done.title = '标为完成';
     }
     return card;
+  },
+
+  appendTodoCanvasButton(parent, t) {
+    if (!t?.canvas) return null;
+    const canvasBtn = btn(parent, '', e => {
+      e?.stopPropagation?.();
+      this.openTodoCanvas(t, { split: Boolean(e?.ctrlKey || e?.metaKey || e?.altKey) }).catch(report);
+    }, 'jv-card-canvas', 'pen-tool');
+    canvasBtn.setAttribute('aria-label', '打开思考画布：' + t.title);
+    canvasBtn.title = '思考画布：' + t.canvas;
+    return canvasBtn;
+  },
+
+  openTimelineTodo(event, todo) {
+    if (event?.target?.closest?.('.jv-canvas-dot')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openTodoCanvas(todo, { split: event.ctrlKey || event.metaKey || event.altKey }).catch(report);
+      return;
+    }
+    new TodoDetailModal(this, todo).open();
+  },
+
+  addTimelineCanvasBadge(item, todo) {
+    if (!todo?.canvas) return;
+    const badge = el(item, 'span', 'jv-canvas-dot');
+    badge.title = '打开思考画布：' + todo.canvas;
+    badge.setAttribute('aria-label', '打开思考画布：' + todo.title);
+    icon(badge, 'pen-tool');
   },
 
   openBluxTask(t) {
@@ -854,7 +885,7 @@ const __todoViewMethods = {
       onAddChild: () => this.mapAdd('child'),
       el, btn
     }));
-    const controls = '.jv-check,.jv-col-toggle,.jv-map-fold,.jv-node-fold,.jv-note-convert,.jv-map-add,.jv-icon-btn,.jv-map-zoom,.jv-card-detail,.jv-map-input,.jv-inline-link';
+    const controls = '.jv-check,.jv-col-toggle,.jv-map-fold,.jv-node-fold,.jv-note-convert,.jv-map-add,.jv-icon-btn,.jv-map-zoom,.jv-card-detail,.jv-card-canvas,.jv-map-input,.jv-inline-link';
     map.addEventListener('click', event => { if (!active() || event.target.closest(controls)) return; event.stopPropagation(); event.preventDefault(); this.mapSelect(event.target.closest('[data-kind]')); map.focus({preventScroll: true}); }, true);
     map.addEventListener('paste', event => { if (!active() || event.target?.closest?.('input,textarea,.jv-map-input')) return; const node = this.mapSelected(); if (!node) return; const text = event.clipboardData?.getData?.('text/plain') || ''; if (!text.trim()) return; event.preventDefault(); this.pasteMapNodes(node, text).catch(report); });
     map.addEventListener('dblclick', event => { if (!active() || event.target.closest(controls)) return; const node = event.target.closest('[data-kind]'); if (!node) return; event.preventDefault(); this.mapSelect(node); this.mapEdit(); });
@@ -1735,6 +1766,8 @@ const __todoViewMethods = {
       menu.addItem(i => i.setTitle('恢复为未完成').setIcon('rotate-ccw').onClick(() => this.changeTodoStatus(todo, 'todo').catch(report)));
       menu.addSeparator();
     }
+    menu.addItem(i => i.setTitle(todo.canvas ? '打开思考画布' : '创建思考画布').setIcon('pen-tool').onClick(() => this.openTodoCanvas(todo).catch(report)));
+    menu.addItem(i => i.setTitle('分屏打开思考画布').setIcon('columns-2').onClick(() => this.openTodoCanvas(todo, { split: true }).catch(report)));
     menu.addItem(i => i.setTitle('打开卡片详情').setIcon('panel-right-open').onClick(() => new TodoDetailModal(this, todo).open()));
     if (event?.clientX != null) menu.showAtMouseEvent(event);
     else { const r = this.findMapNode({kind: 'task', key: todo.path})?.getBoundingClientRect(); menu.showAtPosition({x: r?.left || 0, y: r?.bottom || 0}); }
@@ -1849,10 +1882,11 @@ const __todoViewMethods = {
             el(date, 'strong', '', todo.due.slice(5)); el(date, 'span', '', dueLabel(todo.due));
             events = el(row, 'div', 'life-timeline-events');
           }
-          const item = btn(events, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event ' + dueTone(todo.due));
+          const item = btn(events, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event ' + dueTone(todo.due));
           item.dataset.todoPath = todo.path;
           el(item, 'span', 'life-timeline-event-title', todo.title);
           el(item, 'span', 'life-timeline-event-meta', `${todo.category} · ${STATUS_LABEL[todo.status]}`);
+          this.addTimelineCanvasBadge(item, todo);
         } else {
           const mKey = 'm:' + (todo.window || ('#' + todo.stageOrder));
           if (dayKey !== mKey) {
@@ -1863,10 +1897,11 @@ const __todoViewMethods = {
             el(date, 'span', '', '必然节点');
             events = el(row, 'div', 'life-timeline-events');
           }
-          const item = btn(events, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event is-milestone');
+          const item = btn(events, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event is-milestone');
           item.dataset.todoPath = todo.path;
           el(item, 'span', 'life-timeline-event-title', todo.title);
           el(item, 'span', 'life-timeline-event-meta', `${todo.category} · ${STATUS_LABEL[todo.status]}`);
+          this.addTimelineCanvasBadge(item, todo);
         }
       }
       if (undated.length) this.undatedBuckets(target, undated);
@@ -1891,10 +1926,11 @@ const __todoViewMethods = {
       el(head, 'span', 'life-bucket-count', String(items.length));
       const list = el(group, 'div', 'life-timeline-events life-bucket-list');
       for (const todo of items) {
-        const wrap = el(list, 'div', 'life-bucket-item'), item = btn(wrap, '', () => new TodoDetailModal(this, todo).open(), 'life-timeline-event');
+        const wrap = el(list, 'div', 'life-bucket-item'), item = btn(wrap, '', e => this.openTimelineTodo(e, todo), 'life-timeline-event');
         item.dataset.todoPath = todo.path; item.draggable = true;
         el(item, 'span', 'life-timeline-event-title', todo.title);
         el(item, 'span', 'life-timeline-event-meta', todo.category);
+        this.addTimelineCanvasBadge(item, todo);
         item.addEventListener('dragstart', event => { this.draggedBucketTodo = todo; event.dataTransfer?.setData?.('text/plain', todo.path); item.classList.add('is-dragging'); });
         item.addEventListener('dragend', () => { this.draggedBucketTodo = null; item.classList.remove('is-dragging'); clear(); });
         if (!bucket.id) {

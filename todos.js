@@ -4,6 +4,24 @@
 const ROOT = '待办';
 const OUTPUT_ROOT = 'Agent/2-Agent生成';
 const NOTES_PATH = ROOT + '/导图节点.json';
+const EXCALIDRAW_ROOT = 'Excalidraw';
+const EXCALIDRAW_TODO_ROOT = EXCALIDRAW_ROOT + '/待办';
+const BLANK_EXCALIDRAW_TEMPLATE = [
+  '---',
+  '',
+  'excalidraw-plugin: parsed',
+  'tags: [excalidraw]',
+  '',
+  '---',
+  '==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== You can decompress Drawing data with the command palette: \'Decompress current Excalidraw file\'. For more info check in plugin settings under \'Saving\'',
+  '',
+  '',
+  '## Drawing',
+  '```compressed-json',
+  'N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkQAswYKDXgB6MQHNsYfpwBGAOlT0AtmIBeNCtlQbs6RmPry6uA4wC0KDDgLFLUTJ2lH8MTDHQ0YNMWHRJMRZFAEYADkUAZjIkT1UYRjAaBABtAF1ydCgoAGUAsD5QSXw8XOwNPkZOTExyHRgiACF0VABrEq5GXABhekx6fAQQAGIAMwnJkABfaaA==',
+  '```',
+  '%%'
+].join('\n');
 // SnC 轮转库的卡片：放在 SnC/待办/<分类>/，frontmatter 的 category 写裸分类名（SnC 自己的 Bases 表按它筛选），
 // output 相对 SnC 根目录（产出/…）。在看板里显示为分类「SnC/<分类>」。
 const SNC_PREFIX = 'SnC/', SNC_ROOT = 'SnC/待办', SNC_OUTPUT = 'SnC/产出';
@@ -85,6 +103,15 @@ function safePath(path, root) {
   return typeof path === 'string' && path.startsWith(root + '/') &&
     !/[\\\x00-\x1f\u2028\u2029]/.test(path) &&
     path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function validCanvasPath(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.trim();
+  if (!safePath(clean, EXCALIDRAW_ROOT)) return '';
+  if (!/\.excalidraw\.md$/i.test(clean)) return '';
+  if (clean.split('/').some(part => /[\\:*?"<>|#^[\]]/.test(part))) return '';
+  return clean;
 }
 
 function categoryFromPath(path) {
@@ -333,6 +360,7 @@ function parseTodo(path, raw) {
     summary: fields.summary || detail.split(/\r?\n/).find(l => l.trim()) || '',
     due: validDue(fields.due), window: validWindow(fields.window), stageOrder: validOrder(fields.stage_order), order: validOrder(fields.order), bucket: BUCKET_IDS.includes(fields.bucket) ? fields.bucket : '', importance: validImportance(fields.importance), urgency: validImportance(fields.urgency), label: /^[\w-]{1,40}$/.test(fields.label || '') ? fields.label : '', code: fields.code || '', priority: fields.priority === 'high' ? 'high' : '',
     output: snc ? (fields.output ? (fields.output.startsWith(SNC_PREFIX) ? fields.output : SNC_PREFIX + fields.output) : `${SNC_OUTPUT}/${category.slice(SNC_PREFIX.length)}/${name}`) : (fields.output || `${OUTPUT_ROOT}/${category}/${name}`),
+    canvas: validCanvasPath(fields.canvas),
     created: fields.created || '', updated: fields.updated || '', detail
   };
 }
@@ -984,6 +1012,51 @@ class TodoData {
       setFields(`# ${base}\n\n来源待办：[[${source}]]\n\n${detail}${detail && !detail.endsWith('\n') ? '\n' : ''}`,
         { type: 'todo-output', status: 'draft', created: today(), updated: today() }));
   }
+
+  async setCanvas(todo, canvasPath = '') {
+    const clean = canvasPath ? validCanvasPath(canvasPath) : '';
+    if (canvasPath && !clean) throw new Error('画布路径必须位于 Excalidraw/ 目录下且为 .excalidraw.md 文件。');
+    await this.processCard(todo.path, raw => setFields(raw, { canvas: clean, updated: today() }));
+    todo.canvas = clean;
+    todo.updated = today();
+    return clean;
+  }
+
+  async ensureCanvas(todo) {
+    if (!todo?.path) throw new Error('待办卡片无效。');
+    const vault = this.app.vault;
+    const existingBound = validCanvasPath(todo.canvas);
+    let target = existingBound;
+    if (!target) {
+      const base = cleanName(todo.title || todo.name || '未命名');
+      await this.ensureFolder(EXCALIDRAW_TODO_ROOT);
+      for (let n = 1; ; n++) {
+        const name = n === 1 ? base : `${base} ${n}`;
+        const candidate = `${EXCALIDRAW_TODO_ROOT}/${name}.excalidraw.md`;
+        if (!vault.getAbstractFileByPath(candidate)) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+    let created = false;
+    const hit = vault.getAbstractFileByPath(target);
+    if (hit) {
+      if (Array.isArray(hit.children)) throw new Error('画布路径已被目录占用：' + target);
+    } else {
+      const folder = target.split('/').slice(0, -1).join('/');
+      if (folder) await this.ensureFolder(folder);
+      try {
+        await vault.create(target, BLANK_EXCALIDRAW_TEMPLATE);
+        created = true;
+      } catch (err) {
+        if (!vault.getAbstractFileByPath(target)) throw err;
+      }
+    }
+    const updatedCard = existingBound !== target;
+    if (updatedCard) await this.setCanvas(todo, target);
+    return { path: target, created, updatedCard };
+  }
 }
 
 
@@ -1054,6 +1127,7 @@ function parseBluxTodo(rel, raw, group, projectTask) {
     code: fields.code || '',
     priority: fields.priority === 'high' ? 'high' : '',
     output,
+    canvas: validCanvasPath(fields.canvas),
     created: fields.created || '',
     updated: fields.updated || '',
     detail
@@ -1161,4 +1235,4 @@ async function listBluxObTasks() {
   }
 }
 
-module.exports = { BLUX_PREFIX, BLUX_CAT_PREFIX, isBluxPath, isBluxCategory, bluxRelative, bluxVaultFromRegistry, bluxHref, parseBluxTodo, readBluxTasks, listBluxObTasks, SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, buildTimelineEntries, parseWindowAnchor, validWindow, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };
+module.exports = { BLUX_PREFIX, BLUX_CAT_PREFIX, isBluxPath, isBluxCategory, bluxRelative, bluxVaultFromRegistry, bluxHref, parseBluxTodo, readBluxTasks, listBluxObTasks, SNC_ROOT, rootOf, TodoData, parseTodo, setFields, sortTodos, sortByPriority, urgencyOf, importanceOf, domainOf, buildTimelineEntries, parseWindowAnchor, validWindow, validCanvasPath, EXCALIDRAW_ROOT, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE, DOMAINS, BUCKETS, STATUSES, STATUS_LABEL, ROOT, OUTPUT_ROOT };
