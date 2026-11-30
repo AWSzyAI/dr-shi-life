@@ -1629,10 +1629,17 @@ a.jv-inline-link.is-url::after { content: " ↗"; font-size: .78em; opacity: .72
 .dr-life .jv-btn-split > .jv-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .dr-life .jv-btn-split > .jv-btn-icon { min-width: 32px; padding: 6px 8px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .dr-life .jv-btn-split > .jv-btn-icon > span:empty { display: none; }
-.dr-life button.jv-card-canvas { flex: 0 0 20px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; min-width: 20px; min-height: 20px; margin: 0; padding: 2px; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--jv-mind-ink, var(--life-green)); opacity: .76; cursor: pointer; transition: opacity .12s, background .12s; }
+.dr-life button.jv-card-canvas { position: relative; z-index: 4; flex: 0 0 20px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; min-width: 20px; min-height: 20px; margin: 0; padding: 2px; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--jv-mind-ink, var(--life-green)); opacity: .76; cursor: pointer; transition: opacity .12s, background .12s; }
 .dr-life button.jv-card-canvas:hover { opacity: 1; background: color-mix(in srgb, var(--life-olive) 16%, transparent); }
 .dr-life button.jv-card-canvas .life-icon { width: 13px; height: 13px; }
 .dr-life button.jv-card-canvas > span:empty { display: none; }
+.dr-life .jv-board-page .jv-task-tree .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 30px; }
+.dr-life .jv-board-page .jv-task-tree .jv-mind-categories > .jv-card > .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 35px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 6px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-mind-categories > .jv-card > .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 10px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card.is-mindmap > .jv-card-row:has(> button.jv-card-canvas) button.jv-check { left: 28px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-mind-categories > .jv-card.is-mindmap > .jv-card-row:has(> button.jv-card-canvas) button.jv-check { left: 35px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card.is-mindmap.is-done > .jv-card-row:has(> button.jv-card-canvas) { padding-left: 52px !important; }
 .dr-life .jv-card-foot button.jv-card-canvas { margin-left: auto; }
 .dr-life .jv-card-foot button.jv-card-canvas + button.jv-check { margin-left: 0; }
 .dr-life .life-timeline-event .jv-canvas-dot { position: absolute; top: 9px; right: 10px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: var(--life-green); opacity: .72; }
