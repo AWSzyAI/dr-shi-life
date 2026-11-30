@@ -309,6 +309,17 @@ function installCanvasGestures({
   };
 }
 
+function wheelPanDelta(event, pageSize = 400) {
+  const unit = event?.deltaMode === 1 ? 16 : event?.deltaMode === 2 ? pageSize : 1;
+  const rawX = Number(event?.deltaX) || 0;
+  const rawY = Number(event?.deltaY) || 0;
+  if (event?.shiftKey) {
+    const primary = Math.abs(rawY) > Math.abs(rawX) ? rawY : rawX;
+    return { dx: primary * unit, dy: 0 };
+  }
+  return { dx: rawX * unit, dy: rawY * unit };
+}
+
 function installTreeCanvas({
   host,
   map,
@@ -441,13 +452,14 @@ function installTreeCanvas({
     event.preventDefault();
     event.stopPropagation?.();
     const r = map.getBoundingClientRect();
-    const unit = event.deltaMode === 1 ? 16 : 1;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (map.clientHeight || 400) : 1;
     if (event.ctrlKey || event.metaKey) {
       if (event.ctrlKey && gestures.shouldSkipCtrlWheel()) return;
       zoomAt(view.k * Math.exp(-event.deltaY * unit * (event.ctrlKey ? 0.012 : 0.002)), event.clientX - r.left, event.clientY - r.top);
     } else {
-      view.x -= event.deltaX * unit;
-      view.y -= event.deltaY * unit;
+      const { dx, dy } = wheelPanDelta(event, map.clientHeight || 400);
+      view.x -= dx;
+      view.y -= dy;
       view.touched = true;
       apply();
     }
@@ -674,6 +686,7 @@ function parseOutlineText(text, rootRef, { maxLines = 200, maxLen = 500, childKi
 module.exports = {
   stageBox,
   drawTreeLinks,
+  wheelPanDelta,
   installCanvasGestures,
   installTreeCanvas,
   createAddOverlay,

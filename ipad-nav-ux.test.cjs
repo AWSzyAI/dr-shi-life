@@ -520,3 +520,40 @@ test('clicking logo returns to home, and Obsidian Back/Forward history restores 
   assert.equal(view.route, 'home');
   assert.equal(view.previewPath, null);
 });
+
+test('mindmap canvas pans horizontally on Windows Shift+wheel whether delta stays in deltaY or swaps to deltaX', () => {
+  const f = makeCanvasFixture();
+  try {
+    const startX = f.view.x;
+    const startY = f.view.y;
+
+    // Case 1: Windows mouse driver reports vertical deltaY with shiftKey=true and deltaX=0
+    const w1 = f.map.dispatch('wheel', { shiftKey: true, deltaX: 0, deltaY: 120, deltaMode: 0 });
+    assert.equal(w1.defaultPrevented, true);
+    assert.equal(w1.stopped, true);
+    assert.equal(f.view.x, startX - 120);
+    assert.equal(f.view.y, startY);
+
+    // Case 2: Browser already swapped deltaY into deltaX with shiftKey=true
+    f.map.dispatch('wheel', { shiftKey: true, deltaX: -60, deltaY: 0, deltaMode: 0 });
+    assert.equal(f.view.x, startX - 60);
+    assert.equal(f.view.y, startY);
+
+    // Case 3: Trackpad minor deltaX + large deltaY while Shift held pans horizontally without vertical drift
+    f.map.dispatch('wheel', { shiftKey: true, deltaX: 2, deltaY: 80, deltaMode: 0 });
+    assert.equal(f.view.x, startX - 140);
+    assert.equal(f.view.y, startY);
+
+    // Case 4: Line deltaMode=1 scales Shift+wheel delta by 16
+    f.map.dispatch('wheel', { shiftKey: true, deltaX: 0, deltaY: 3, deltaMode: 1 });
+    assert.equal(f.view.x, startX - 188);
+    assert.equal(f.view.y, startY);
+
+    // Case 5: Normal wheel without Shift still pans vertically
+    f.map.dispatch('wheel', { shiftKey: false, deltaX: 0, deltaY: 50, deltaMode: 0 });
+    assert.equal(f.view.x, startX - 188);
+    assert.equal(f.view.y, startY - 50);
+  } finally {
+    f.cleanup();
+  }
+});

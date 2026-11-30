@@ -1281,13 +1281,17 @@ function renderInlineMindmap({ plugin, app, source, container, ctx, setIcon, Not
     e.preventDefault();
     e.stopPropagation();
     const r = map.getBoundingClientRect();
-    const unit = e.deltaMode === 1 ? 16 : 1;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (map.clientHeight || 400) : 1;
     if (e.ctrlKey || e.metaKey) {
       if (e.ctrlKey && (gesturePinch || Date.now() - lastGestureZoomAt < 80)) return;
       zoomAt(state.view.k * Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.012 : 0.002)), e.clientX - r.left, e.clientY - r.top);
     } else {
-      state.view.x -= e.deltaX * unit;
-      state.view.y -= e.deltaY * unit;
+      const rawX = Number(e.deltaX) || 0;
+      const rawY = Number(e.deltaY) || 0;
+      const dx = (e.shiftKey && Math.abs(rawY) > Math.abs(rawX) ? rawY : rawX) * unit;
+      const dy = (e.shiftKey ? 0 : rawY) * unit;
+      state.view.x -= dx;
+      state.view.y -= dy;
       state.view.touched = true;
       apply();
     }

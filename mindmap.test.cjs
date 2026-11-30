@@ -400,3 +400,36 @@ test('inline xmind fold state syncs across devices via Obsidian/思维导图折�
     global.requestAnimationFrame = prevRaf;
   }
 });
+
+test('inline xmind canvas pans horizontally on Shift+wheel when deltaY is non-zero', async () => {
+  const prevRaf = global.requestAnimationFrame;
+  global.requestAnimationFrame = fn => { fn(); return 0; };
+  try {
+    const { doc } = makeDom();
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const handle = mm.renderInlineMindmap({
+      plugin: {}, app: { vault: { getAbstractFileByPath: () => null }, workspace: {} },
+      source: '主题\n- 分支1\n- 分支2', container: host, ctx: { sourcePath: 'note.md' }, setIcon: () => {}, Notice: class {}
+    });
+    const stage = handle.map.querySelector('.jv-md-stage');
+    const parseTx = () => {
+      const m = String(stage.style.transform || '').match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+      return m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 };
+    };
+    const t0 = parseTx();
+    await handle.map.fire('wheel', { shiftKey: true, deltaX: 0, deltaY: 100, deltaMode: 0 });
+    const t1 = parseTx();
+    assert.equal(t1.x, t0.x - 100);
+    assert.equal(t1.y, t0.y);
+
+    await handle.map.fire('wheel', { shiftKey: true, deltaX: -40, deltaY: 0, deltaMode: 0 });
+    const t2 = parseTx();
+    assert.equal(t2.x, t0.x - 60);
+    assert.equal(t2.y, t0.y);
+
+    handle.cleanup();
+  } finally {
+    global.requestAnimationFrame = prevRaf;
+  }
+});
