@@ -1100,8 +1100,14 @@
 .dr-life .life-refresh-btn.is-done { color: var(--life-green); }
 @media (prefers-reduced-motion: reduce) { .dr-life .life-refresh-btn.is-spinning .life-icon { animation-duration: 2s; } }
 
-/* 拖放落点：虚线幽灵节点 */
+/* 拖放落点：虚线幽灵节点（子节点用胶囊，同级排序用零高度蓝线避免挤压抖动） */
 .dr-life .jv-board-page .jv-task-tree .jv-drop-ghost > .jv-note-head { min-width: 72px; min-height: 26px; border: 2px dashed #4c9bff; border-radius: 8px; background: color-mix(in srgb, #4c9bff 8%, transparent); color: #4c9bff; font-size: 12px; pointer-events: none; }
+.dr-life .jv-board-page .jv-task-tree .jv-drop-ghost.is-sibling-slot { position: relative; height: 0; min-height: 0; margin: 0; padding: 0; overflow: visible; pointer-events: none; z-index: 4; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side > .jv-drop-ghost.is-sibling-slot { margin-block: -17px; }
+.dr-life .jv-board-page .jv-task-tree .jv-mind-categories > .jv-drop-ghost.is-sibling-slot { margin-block: -7px; }
+.dr-life .jv-board-page .jv-task-tree :is(.jv-cards, .jv-note-children, .jv-node-children) > .jv-drop-ghost.is-sibling-slot { margin-block: -2px; }
+.dr-life .jv-board-page .jv-task-tree .jv-drop-ghost.is-sibling-slot > .jv-note-head { position: absolute; top: 0; left: 0; min-width: 110px; height: 3px; min-height: 3px; padding: 0; border: 0; border-radius: 999px; background: #4c9bff; color: transparent; font-size: 0; transform: translateY(-50%); pointer-events: none; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-drop-ghost.is-sibling-slot > .jv-note-head { left: auto; right: 0; }
 .dr-life .jv-board-page .jv-task-tree .jv-card.is-dragging, .dr-life .jv-board-page .jv-task-tree .is-dragging { opacity: .45; }
 .dr-life .jv-board-page .jv-task-tree .jv-card.is-moved > .jv-card-row { outline: 2px dashed var(--jv-mind-color); outline-offset: 2px; border-radius: 8px; }
 .dr-life .jv-board-page .jv-task-tree .jv-card-row[draggable], .dr-life .jv-board-page .jv-task-tree .jv-card[draggable="true"] { cursor: grab; }
@@ -1623,3 +1629,25 @@ a.jv-inline-link.is-url::after { content: " ↗"; font-size: .78em; opacity: .72
   .dr-life .jv-kg-canvas-pane { min-height: 420px; }
   .dr-life .jv-kg-inspector { max-height: none; }
 }
+
+/* Excalidraw canvas triggers & badges */
+.dr-life .jv-btn-split { display: inline-flex; align-items: stretch; }
+.dr-life .jv-btn-split > .jv-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.dr-life .jv-btn-split > .jv-btn-icon { min-width: 32px; padding: 6px 8px; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.dr-life .jv-btn-split > .jv-btn-icon > span:empty { display: none; }
+.dr-life button.jv-card-canvas { position: relative; z-index: 4; flex: 0 0 20px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; min-width: 20px; min-height: 20px; margin: 0; padding: 2px; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--jv-mind-ink, var(--life-green)); opacity: .76; cursor: pointer; transition: opacity .12s, background .12s; }
+.dr-life button.jv-card-canvas:hover { opacity: 1; background: color-mix(in srgb, var(--life-olive) 16%, transparent); }
+.dr-life button.jv-card-canvas .life-icon { width: 13px; height: 13px; }
+.dr-life button.jv-card-canvas > span:empty { display: none; }
+.dr-life .jv-board-page .jv-task-tree .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 30px; }
+.dr-life .jv-board-page .jv-task-tree .jv-mind-categories > .jv-card > .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 35px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 6px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-mind-categories > .jv-card > .jv-card-row:has(> button.jv-card-canvas) button.jv-card-detail { right: 10px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card.is-mindmap > .jv-card-row:has(> button.jv-card-canvas) button.jv-check { left: 28px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-mind-categories > .jv-card.is-mindmap > .jv-card-row:has(> button.jv-card-canvas) button.jv-check { left: 35px; }
+.dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-card.is-mindmap.is-done > .jv-card-row:has(> button.jv-card-canvas) { padding-left: 52px !important; }
+.dr-life .jv-card-foot button.jv-card-canvas { margin-left: auto; }
+.dr-life .jv-card-foot button.jv-card-canvas + button.jv-check { margin-left: 0; }
+.dr-life .life-timeline-event .jv-canvas-dot { position: absolute; top: 9px; right: 10px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: var(--life-green); opacity: .72; }
+.dr-life .life-timeline-event .jv-canvas-dot:hover { opacity: 1; background: color-mix(in srgb, var(--life-olive) 16%, transparent); }
+.dr-life .life-timeline-event .jv-canvas-dot .life-icon { width: 12px; height: 12px; }

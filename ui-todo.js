@@ -1321,7 +1321,7 @@ const __todoViewMethods = {
   },
   mapItemKey(item) {
     if (item.classList.contains('jv-drop-ghost')) return 'ghost';
-    if (item.matches('.jv-mind-column')) return 'category:' + item.dataset.category;
+    if (item.matches('.jv-mind-column,.jv-scoped-cat')) return 'category:' + item.dataset.category;
     if (item.matches('.jv-card')) return 'task:' + item.dataset.todoPath;
     if (item.matches('.jv-note,.jv-scoped-note')) return 'note:' + item.dataset.noteId;
     return '';
@@ -1341,9 +1341,9 @@ const __todoViewMethods = {
       if (item.matches('.jv-tree-root')) {
         const box = this.mapChildBox(item, false);
         const side = box?.classList?.contains('is-left') ? 'left' : 'right';
-        return {parentItem: item, parentRef: ref, refEl: null, box, side, id: ref.kind + ':' + ref.key + '|' + side + '|end'};
+        return {parentItem: item, parentRef: ref, refEl: null, box, side, isSibling: false, id: ref.kind + ':' + ref.key + '|' + side + '|end'};
       }
-      return {parentItem: item, parentRef: ref, refEl: null, id: ref.kind + ':' + ref.key + '|end'};
+      return {parentItem: item, parentRef: ref, refEl: null, isSibling: false, id: ref.kind + ':' + ref.key + '|end'};
     };
     const asSibling = after => {
       const parentItem = this.mapParentItem(item); if (!parentItem) return null;
@@ -1353,12 +1353,12 @@ const __todoViewMethods = {
       while (refEl && (refEl === dragItem || refEl.classList.contains('jv-drop-ghost') || refEl.classList.contains('jv-scoped-unassigned') || !this.mapItemKey(refEl))) refEl = refEl.nextElementSibling;
       const box = isScopedTop ? item.parentElement : null;
       const side = isScopedTop ? (box?.classList?.contains('is-left') ? 'left' : 'right') : null;
-      return {parentItem, parentRef: ref, refEl, box, side, id: ref.kind + ':' + ref.key + (side ? ':' + side : '') + '|' + (refEl ? this.mapItemKey(refEl) : 'end')};
+      return {parentItem, parentRef: ref, refEl, box, side, isSibling: true, id: ref.kind + ':' + ref.key + (side ? ':' + side : '') + '|' + (refEl ? this.mapItemKey(refEl) : 'end')};
     };
     if (kind === 'root' || kind === 'domain') return asChild();
     if (item.matches('.jv-scoped-cat,.jv-scoped-note') && drag.kind === 'task') return asChild();
-    if (rel < 0.3) return asSibling(false) || asChild();
-    if (rel > 0.7) return asSibling(true) || asChild();
+    if (rel < 0.2) return asSibling(false) || asChild();
+    if (rel > 0.8) return asSibling(true) || asChild();
     return asChild() || asSibling(rel >= 0.5);
   },
   mapGapTarget(event, drag, dragItem) {
@@ -1373,13 +1373,13 @@ const __todoViewMethods = {
     const anchorOf = c => c.matches('.jv-card') ? c.querySelector(':scope > .jv-card-row') || c : this.mapItemNode(c) || c;
     const refEl = siblings.find(c => { const a = anchorOf(c).getBoundingClientRect(); return event.clientY < a.top + a.height / 2; }) || null;
     const side = isSide ? (box.classList.contains('is-left') ? 'left' : 'right') : null;
-    return {parentItem, parentRef: ref, refEl, box: isSide ? box : null, side, id: ref.kind + ':' + ref.key + (side ? ':' + side : '') + '|' + (refEl ? this.mapItemKey(refEl) : 'end')};
+    return {parentItem, parentRef: ref, refEl, box: isSide ? box : null, side, isSibling: true, id: ref.kind + ':' + ref.key + (side ? ':' + side : '') + '|' + (refEl ? this.mapItemKey(refEl) : 'end')};
   },
   showMapGhost(target) {
-    if (this.mapGhostTarget?.id === target.id) return;
+    if (this.mapGhostTarget?.id === target.id && Boolean(this.mapGhostTarget?.isSibling) === Boolean(target.isSibling)) return;
     this.mapGhostTarget = target;
     for (const n of this.contentEl.querySelectorAll('.is-drop-target')) n.classList.remove('is-drop-target');
-    this.mapItemNode(target.parentItem)?.classList.add('is-drop-target');
+    if (!target.isSibling) this.mapItemNode(target.parentItem)?.classList.add('is-drop-target');
     if (target.noGhost || target.parentItem.classList.contains('is-collapsed')) { this.mapGhost?.remove(); return; }
     if (!this.mapGhost) {
       this.mapGhost = target.parentItem.ownerDocument.createElement('div');
@@ -1389,6 +1389,7 @@ const __todoViewMethods = {
       h.className = 'jv-note-head'; h.textContent = '放到这里';
       this.mapGhost.append(h);
     }
+    this.mapGhost.classList.toggle('is-sibling-slot', Boolean(target.isSibling));
     const box = target.box || this.mapChildBox(target.parentItem);
     if (!box) { this.mapGhost?.remove(); return; }
     for (const hint of box.querySelectorAll?.(':scope > .jv-muted') || []) hint.remove();
@@ -1472,6 +1473,10 @@ const __todoViewMethods = {
     if (sidesOrder) { meta.order[parentKey + ':right'] = sidesOrder.right; meta.order[parentKey + ':left'] = sidesOrder.left; }
     if (drag.kind === 'note') {
       const note = (this.todoNotes || []).find(n => n.id === drag.key); if (!note) return;
+      if (parent.kind === 'note' && !this.mapNoteRefOk(note.id, parent)) {
+        new Notice('不能把节点拖到它自己或子节点下面。');
+        return;
+      }
       const before = note.parent, dragKey = 'note:' + note.id, removedFromOld = [];
       if (before && (before.kind !== parent.kind || before.key !== parent.key)) {
         const oldKey = before.kind + ':' + before.key;

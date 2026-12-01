@@ -1304,3 +1304,49 @@ test('a task card can be dropped onto another task card as its child node, migra
  s.view.render();
  assert.ok(cardOf(childTodo.path), 'child card remains visible when parent card is filtered out');
 });
+
+test('scoped note sibling-vs-child ghost uses zero-shift sibling slot, widened child zone, scoped-cat keys, and note cycle guard', async () => {
+ const entries = [todo({path: '待办/Blux/a.md', title: '美签', category: 'Blux', domain: 'blux'})];
+ const s = setup(entries, {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.view.isBluxTodo = t => t.domain === 'blux';
+ s.view.scopedCategoryLabel = (_scope, cat) => cat === 'Blux' ? 'Blux 通用' : cat;
+ s.view.todoNotes = [
+  {id: 'nCD', text: 'Cricket Dispenser（CD）', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nWait', text: '等需求', parent: {kind: 'note', key: 'nCD'}},
+  {id: 'nSide', text: 'side project', parent: {kind: 'domain', key: 'blux'}}
+ ];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ s.view.render();
+
+ const scopedCat = s.root.querySelector('.jv-scoped-cat');
+ assert.equal(s.view.mapItemKey(scopedCat), 'category:Blux', 'mapItemKey recognizes .jv-scoped-cat');
+
+ const findScopedHead = text => s.root.querySelectorAll('.jv-mind-domain-head').find(h => h.textContent.includes(text));
+ const cdHead = findScopedHead('Cricket Dispenser');
+ const sideHead = findScopedHead('side project');
+ sideHead.rect = {top: 200, height: 40};
+
+ await cdHead.fire('dragstart', {dataTransfer: transfer()});
+ // Top edge (rel = 0.1 < 0.2) -> sibling slot with zero-shift class and no child drop highlight on sideHead
+ await sideHead.fire('dragover', {clientY: 204, dataTransfer: transfer()});
+ const ghost = s.root.querySelector('.jv-drop-ghost');
+ assert.ok(ghost.classList.contains('is-sibling-slot'), 'sibling drop marks ghost as zero-shift sibling slot');
+ assert.equal(sideHead.classList.contains('is-drop-target'), false, 'sibling drop does not highlight target node as child parent');
+
+ // Inside widened child zone (rel = 0.25, within 0.2..0.8) -> child drop clears sibling-slot and highlights sideHead
+ await sideHead.fire('dragover', {clientY: 210, dataTransfer: transfer()});
+ assert.equal(ghost.classList.contains('is-sibling-slot'), false, 'child drop renders normal child ghost pill');
+ assert.equal(sideHead.classList.contains('is-drop-target'), true, 'child drop highlights target node');
+ await sideHead.fire('drop', {clientY: 210});
+
+ const cdNote = s.view.todoNotes.find(n => n.id === 'nCD');
+ const waitNote = s.view.todoNotes.find(n => n.id === 'nWait');
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nSide'}, 'CD nests under side project');
+ assert.deepEqual({...waitNote.parent}, {kind: 'note', key: 'nCD'}, 'CD keeps its child 等需求 intact');
+
+ // Cycle guard prevents reparenting CD under its own descendant 等需求
+ await s.view.applyMapDrop({kind: 'note', key: 'nCD'}, {kind: 'note', key: 'nWait'}, ['note:nCD']);
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nSide'}, 'note cycle guard preserves parent');
+});

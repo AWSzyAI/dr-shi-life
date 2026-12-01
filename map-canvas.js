@@ -64,7 +64,7 @@ function drawTreeLinks(map, svg, onAfterDraw) {
     : item.matches('.jv-card')
       ? item.querySelector(':scope > .jv-card-row') || item
       : item.querySelector(':scope > .jv-note-head');
-  const kidsOf = container => container ? [...container.children].filter(c => c.matches('.jv-mind-column,.jv-card,.jv-note')) : [];
+  const kidsOf = container => container ? [...container.children].filter(c => c.matches('.jv-mind-column,.jv-card,.jv-note') && !c.classList.contains('is-sibling-slot')) : [];
   const boxOf = item => item.querySelector(
     item.matches('.jv-mind-column') ? ':scope > .jv-cards' : item.matches('.jv-card') ? ':scope > .jv-node-children' : ':scope > .jv-note-children'
   );
