@@ -213,7 +213,7 @@ function cleanDoneRetention(raw) {
     const cur = raw?.scopes?.[key];
     if (!cur || typeof cur !== 'object') continue;
     const norm = {
-      mode: ['days', 'manual', 'cutoff', 'none'].includes(cur.mode) ? cur.mode : 'days',
+      mode: ['all', 'days', 'manual', 'cutoff', 'none'].includes(cur.mode) ? cur.mode : 'days',
       days: Number.isFinite(Number(cur.days)) && Number(cur.days) >= 1 ? Math.min(365, Math.round(Number(cur.days))) : 7,
       cutoff: typeof cur.cutoff === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cur.cutoff) ? cur.cutoff : '',
       resetAt: Number.isFinite(Number(cur.resetAt)) && Number(cur.resetAt) > 0 ? Math.floor(Number(cur.resetAt)) : 0,

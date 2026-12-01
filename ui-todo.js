@@ -161,7 +161,7 @@ const __todoViewMethods = {
       const cur = ret.scopes[key];
       const norm = {mode: 'days', days: 7, cutoff: '', resetAt: 0, hidden: []};
       if (cur && typeof cur === 'object') {
-        if (['days', 'manual', 'cutoff', 'none'].includes(cur.mode)) norm.mode = cur.mode;
+        if (['all', 'days', 'manual', 'cutoff', 'none'].includes(cur.mode)) norm.mode = cur.mode;
         if (Number.isFinite(Number(cur.days)) && Number(cur.days) >= 1) norm.days = Math.min(365, Math.round(Number(cur.days)));
         if (typeof cur.cutoff === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cur.cutoff)) norm.cutoff = cur.cutoff;
         if (Number.isFinite(Number(cur.resetAt)) && Number(cur.resetAt) > 0) norm.resetAt = Number(cur.resetAt);
@@ -218,6 +218,7 @@ const __todoViewMethods = {
     const rule = this.doneRule(scope);
     if (rule.mode === 'none') return false;
     if (Array.isArray(rule.hidden) && rule.hidden.includes(todo.path)) return false;
+    if (rule.mode === 'all') return true;
     const ms = this.doneTimestampOf(todo), day = this.doneDayOf(todo);
     if (!ms || !day) return false;
     if (rule.resetAt > 0 && ms <= rule.resetAt) return false;
@@ -228,16 +229,67 @@ const __todoViewMethods = {
     const cutIso = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
     return day >= cutIso;
   },
+  isRetainedDoneNote(note, scope = this.currentDoneScope()) {
+    if (!note || !note.done) return false;
+    const rule = this.doneRule(scope);
+    if (rule.mode === 'none') return false;
+    const key = 'note:' + note.id;
+    if (Array.isArray(rule.hidden) && rule.hidden.includes(key)) return false;
+    if (rule.mode === 'all') return true;
+    const ms = this.ensureDoneRetention().doneAt?.[key] || 0;
+    if (rule.resetAt > 0 && (!ms || ms <= rule.resetAt)) return false;
+    if (rule.mode === 'manual') return true;
+    if (!ms) return false;
+    const dt = new Date(ms);
+    const day = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    if (rule.mode === 'cutoff') return !/^\d{4}-\d{2}-\d{2}$/.test(rule.cutoff) || day >= rule.cutoff;
+    const days = Math.max(1, Math.min(365, Number(rule.days) || 7));
+    const now = new Date(), cut = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+    const cutIso = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
+    return day >= cutIso;
+  },
+  isVisibleMapNote(note, scope = this.currentDoneScope()) {
+    if (!note) return false;
+    if (this.taskFilter === 'open') return !note.done || this.isRetainedDoneNote(note, scope);
+    return true;
+  },
   hideDoneCard(todo, scope = this.currentDoneScope()) {
     if (!todo?.path) return;
     const rule = this.doneRule(scope);
     if (!rule.hidden.includes(todo.path)) rule.hidden.push(todo.path);
     this.persistDoneRetention();
-    new Notice(`已隐藏「${todo.title}」（在「已完成」标签仍可查看）`);
+    new Notice(`已隐藏「${todo.title}」（可在保留菜单恢复或切「全部展示」查看）`);
     this.render();
+  },
+  hideDoneNote(note, scope = this.currentDoneScope()) {
+    if (!note?.id) return;
+    const key = 'note:' + note.id, rule = this.doneRule(scope);
+    if (!rule.hidden.includes(key)) rule.hidden.push(key);
+    this.persistDoneRetention();
+    new Notice(`已隐藏「${note.text}」（可在保留菜单恢复或切「全部展示」查看）`);
+    this.render();
+  },
+  countRetainedDoneNotes(scope, roots = null) {
+    if (this.taskFilter !== 'open') return 0;
+    const allNotes = this.todoNotes || [];
+    if (!roots) return allNotes.filter(n => n.done && this.isRetainedDoneNote(n, scope)).length;
+    const visibleIds = new Set();
+    let count = 0;
+    const visit = (kind, key) => {
+      for (const n of allNotes) {
+        if (n.parent?.kind !== kind || n.parent?.key !== key || visibleIds.has(n.id)) continue;
+        if (!this.isVisibleMapNote(n, scope)) continue;
+        visibleIds.add(n.id);
+        if (n.done) count++;
+        visit('note', n.id);
+      }
+    };
+    for (const [kind, key] of roots) visit(kind, key);
+    return count;
   },
   resetReportedDone(scope = this.currentDoneScope()) {
     const rule = this.doneRule(scope);
+    if (rule.mode === 'all') rule.mode = 'manual';
     rule.resetAt = Date.now();
     this.persistDoneRetention();
     const scopeName = TODO_SCOPES[scope]?.title || '待办看板';
@@ -253,8 +305,9 @@ const __todoViewMethods = {
     this.render();
   },
   doneRuleLabel(rule) {
-    if (rule.mode === 'none') return '完成即隐藏';
-    if (rule.mode === 'manual') return '手动重置前保留';
+    if (rule.mode === 'all') return '全部展示';
+    if (rule.mode === 'none') return '全部隐藏';
+    if (rule.mode === 'manual') return '汇报后隐藏';
     if (rule.mode === 'cutoff' && rule.cutoff) return `${rule.cutoff.slice(5)} 起保留`;
     return `保留近 ${rule.days || 7} 天`;
   },
@@ -269,22 +322,24 @@ const __todoViewMethods = {
       if (pop) return pop;
       pop = el(wrap, 'div', 'jv-done-popover');
       const applyRule = patch => {
-        if (patch.mode === 'manual' && !rule.resetAt) {
-          const now = new Date(), base = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (rule.days || 7));
-          rule.resetAt = base.getTime();
+        const cur = this.doneRule(scope);
+        if (patch.mode === 'manual' && !cur.resetAt) {
+          const now = new Date(), base = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (cur.days || 7));
+          cur.resetAt = base.getTime();
         }
-        Object.assign(rule, patch);
-        if (patch.mode === 'cutoff') rule.resetAt = 0;
+        Object.assign(cur, patch);
+        if (patch.mode === 'cutoff') cur.resetAt = 0;
         this.persistDoneRetention();
         closePop();
         this.render();
       };
       const presets = el(pop, 'div', 'jv-done-presets');
       for (const [label, active, patch] of [
+        ['汇报后隐藏', rule.mode === 'manual', {mode: 'manual'}],
         ['近 7 天', rule.mode === 'days' && rule.days === 7, {mode: 'days', days: 7}],
         ['近 10 天', rule.mode === 'days' && rule.days === 10, {mode: 'days', days: 10}],
-        ['手动重置前', rule.mode === 'manual', {mode: 'manual'}],
-        ['立即隐藏', rule.mode === 'none', {mode: 'none'}]
+        ['全部展示', rule.mode === 'all', {mode: 'all', hidden: [], resetAt: 0}],
+        ['全部隐藏', rule.mode === 'none', {mode: 'none'}]
       ]) {
         const b = btn(presets, label, () => applyRule(patch), 'jv-done-opt' + (active ? ' is-active' : ''));
         b.setAttribute('aria-pressed', String(active));
@@ -548,8 +603,9 @@ const __todoViewMethods = {
       target.empty();
       const list = this.filteredTodos();
       this.mapVisible = list;
-      const retainedDone = this.taskFilter === 'open' ? list.filter(t => t.status === 'done').length : 0;
-      const openCount = list.length - retainedDone;
+      const retainedTaskDone = this.taskFilter === 'open' ? list.filter(t => t.status === 'done').length : 0;
+      const retainedDone = retainedTaskDone + this.countRetainedDoneNotes('all');
+      const openCount = list.length - retainedTaskDone;
       if (doneSlot) this.renderDoneRetentionControls(doneSlot, 'all', retainedDone);
       const count = el(target, 'p', 'jv-muted', list.length ? `${list.length} 张卡片` : '没有符合条件的待办。');
       count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
@@ -644,15 +700,14 @@ const __todoViewMethods = {
         (!q || [t.title, t.summary, t.detail, t.category, t.code].join(' ').toLowerCase().includes(q))
       );
       this.mapVisible = list;
-      const retainedDone = this.taskFilter === 'open' ? list.filter(t => t.status === 'done').length : 0;
-      const openCount = list.length - retainedDone;
-      this.renderDoneRetentionControls(doneSlot, scope, retainedDone);
+      const retainedTaskDone = this.taskFilter === 'open' ? list.filter(t => t.status === 'done').length : 0;
+      const openCount = list.length - retainedTaskDone;
       const count = el(target, 'p', 'jv-muted', list.length ? `${list.length} 张卡片` : `当前筛选下没有 ${rootDefault} 待办。`);
       count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
       const groups = new Map();
       for (const item of list) { if (!groups.has(item.category)) groups.set(item.category, []); groups.get(item.category).push(item); }
       for (const n of this.todoNotes || []) {
-        if (n.parent?.kind === 'category') {
+        if (n.parent?.kind === 'category' && this.isVisibleMapNote(n, scope)) {
           const cat = n.parent.key;
           if (cfg.matchCategory(cat) && !groups.has(cat)) groups.set(cat, []);
         }
@@ -661,6 +716,13 @@ const __todoViewMethods = {
       for (const cat of [...groups.keys()]) if (removedCats.has(cat)) groups.delete(cat);
 
       const domainObj = this.scopedDomainObj(scope), scopeDomainId = domainObj?.id || cfg.fallbackDomainId;
+      const noteRoots = [
+        ['domain', scopeDomainId],
+        ...[...groups.keys()].map(cat => ['category', cat]),
+        ...list.map(t => ['task', t.path])
+      ];
+      const retainedDone = retainedTaskDone + this.countRetainedDoneNotes(scope, noteRoots);
+      this.renderDoneRetentionControls(doneSlot, scope, retainedDone);
       const map = el(target, 'div', 'jv-columns jv-task-tree jv-scoped-tree');
       map.tabIndex = 0; map.setAttribute('role', 'region'); map.setAttribute('aria-label', `${rootDefault} 待办思维导图`);
       map.dataset.scope = scope; map.dataset.scopeDomain = scopeDomainId;
@@ -1126,7 +1188,10 @@ const __todoViewMethods = {
     });
   },
 
-  mapNotesUnder(kind, key) { return (this.todoNotes || []).filter(n => n.parent?.kind === kind && n.parent?.key === key); },
+  mapNotesUnder(kind, key, {includeHidden = false} = {}) {
+    const scope = this.currentDoneScope();
+    return (this.todoNotes || []).filter(n => n.parent?.kind === kind && n.parent?.key === key && (includeHidden || this.isVisibleMapNote(n, scope)));
+  },
   renderMapNotes(container, kind, key) { for (const note of this.mapNotesUnder(kind, key)) this.renderMapNote(container, note); },
   mapNoteChildren(item, head, kind, key, cls) {
     const kids = this.mapNotesUnder(kind, key), tasks = (kind === 'note' || kind === 'task') ? this.mapPlacedUnder(kind, key) : [];
@@ -1174,25 +1239,27 @@ const __todoViewMethods = {
   async toggleMapNoteDone(note) {
     if (!note) return;
     const next = !note.done;
-    if (next) note.done = true; else delete note.done;
+    const key = 'note:' + note.id, ret = this.ensureDoneRetention();
+    const prevDoneAt = ret.doneAt[key];
+    const prevHidden = Object.fromEntries(Object.entries(ret.scopes).map(([k, sc]) => [k, [...(sc.hidden || [])]]));
+    if (next) {
+      note.done = true;
+      ret.doneAt[key] = Date.now();
+      for (const sc of Object.values(ret.scopes)) sc.hidden = (sc.hidden || []).filter(p => p !== key);
+    } else {
+      delete note.done;
+      delete ret.doneAt[key];
+      for (const sc of Object.values(ret.scopes)) sc.hidden = (sc.hidden || []).filter(p => p !== key);
+    }
     try {
       await this.saveMapNotes();
     } catch (error) {
       if (next) delete note.done; else note.done = true;
+      if (prevDoneAt !== undefined) ret.doneAt[key] = prevDoneAt; else delete ret.doneAt[key];
+      for (const [k, list] of Object.entries(prevHidden)) if (ret.scopes[k]) ret.scopes[k].hidden = list;
       throw error;
     }
-    const node = this.findMapNode({kind: 'note', key: note.id});
-    const wrap = node ? this.mapItem(node) : null;
-    const chk = node?.querySelector(':scope > .jv-check');
-    if (wrap && chk) {
-      wrap.classList.toggle('is-done', next);
-      chk.disabled = false;
-      chk.classList.toggle('is-checked', next);
-      chk.setAttribute('aria-label', (next ? '取消完成：' : '完成：') + note.text);
-      chk.title = next ? '恢复为未完成' : '标为完成';
-    } else {
-      this.render();
-    }
+    this.render();
   },
   async saveMapNotes() {
     if (!Array.isArray(this.todoNotes)) throw new Error('待办/导图节点.json 读取失败，先修好这个文件再编辑导图节点。');
@@ -1718,6 +1785,9 @@ const __todoViewMethods = {
     const menu = new Menu();
     const firstLink = typeof tokenizeInlineLinks === 'function' ? tokenizeInlineLinks(note.text).find(t => t.type !== 'text') : null;
     if (firstLink) menu.addItem(i => i.setTitle(`打开链接：${firstLink.label}`).setIcon('external-link').onClick(() => Promise.resolve(openInlineLink(this.app, firstLink, TODO_SCOPES[this.currentDoneScope()]?.linkSourcePath || '')).catch(report)));
+    if (note.done && this.taskFilter === 'open') {
+      menu.addItem(i => i.setTitle('隐藏此已完成项').setIcon('eye-off').onClick(() => this.hideDoneNote(note, this.currentDoneScope())));
+    }
     menu.addItem(i => i.setTitle(note.done ? '恢复为未完成' : '标为完成').setIcon(note.done ? 'rotate-ccw' : 'check').onClick(() => this.toggleMapNoteDone(note).catch(report)));
     menu.addItem(i => i.setTitle('编辑文字').setIcon('pencil').onClick(() => { const node = this.findMapNode({kind: 'note', key: note.id}); if (node) { this.mapSelect(node); this.mapEdit(); } }));
     menu.addItem(i => i.setTitle('转为任务卡片').setIcon('file-plus-2').onClick(() => this.convertMapNote(note)));
