@@ -101,9 +101,16 @@ class Node {
 }
 
 function setup(todos = [], {canvas = false} = {}) {
- const root = new Node(), opened = [], renders = [], notices = [], errors = [], components = [], clipboard = [];
+ const root = new Node(), opened = [], renders = [], notices = [], errors = [], components = [], clipboard = [], menus = [];
  const shell = class {};
  class Component {constructor() {components.push(this);} load() {this.loaded = true;} unload() {this.unloaded = true;}}
+ class Menu {
+  constructor() {this.items = [];}
+  addItem(fn) {const it = {setTitle(t){this.title=t;return this;}, setIcon(i){this.icon=i;return this;}, setDisabled(){return this;}, onClick(cb){this.cb=cb;return this;}}; fn(it); this.items.push(it); return this;}
+  addSeparator() {return this;}
+  showAtMouseEvent() {menus.push(this);}
+  showAtPosition() {menus.push(this);}
+ }
  class Modal {
   constructor(app) {this.app = app; this.contentEl = new Node('div', root.ownerDocument); this.modalEl = new Node('div', root.ownerDocument);}
   open() {opened.push(this); this.ready = Promise.resolve(this.onOpen()); return this;}
@@ -118,7 +125,7 @@ function setup(todos = [], {canvas = false} = {}) {
  const module = {exports: {}};
  vm.runInNewContext(require('./build.cjs').readUiBundle() + '\nmodule.exports={LifeView,TodoDetailModal,TodoCreateModal};', {
   module, require: name => {assert.equal(name, 'obsidian'); return {
-   Plugin: shell, ItemView: shell, Modal, Component, PluginSettingTab: shell,
+   Plugin: shell, ItemView: shell, Modal, Menu, Component, PluginSettingTab: shell,
    Notice: class {constructor(value) {notices.push(value);}}, setIcon() {},
    MarkdownRenderer: {async render(app, text, node, path, component) {renders.push({text, path, component}); node.textContent = text;}}
   };}, __lifeData: require('./data.js'), __todoData: service, __imageOrganizer: {}, __imageData: {}, __collectionData: {}, __journalData: {},
@@ -147,7 +154,7 @@ function setup(todos = [], {canvas = false} = {}) {
   async refresh() {this.refreshed++;}, async openFile() {},
   render() {root.empty(); this.route === 'timeline' ? this.timeline(root) : this.route === 'matrix' ? this.matrix(root) : this.todo(root);}
  });
- return {api: module.exports, root, view, plugin, opened, renders, notices, errors, components, writes, created, clipboard};
+ return {api: module.exports, root, view, plugin, opened, renders, notices, errors, components, writes, created, clipboard, menus};
 }
 
 function todo(overrides = {}) {
@@ -1374,4 +1381,185 @@ test('todo cards and detail modal support Excalidraw canvas creation, direct ope
  await errBtn.fire('click');
  assert.ok(s.notices.some(msg => String(msg).includes('Excalidraw')));
  assert.equal(modal3.closed, undefined);
+});
+
+test('scoped note sibling-vs-child ghost uses zero-shift sibling slot, widened child zone, scoped-cat keys, and note cycle guard', async () => {
+ const entries = [todo({path: '待办/Blux/a.md', title: '美签', category: 'Blux', domain: 'blux'})];
+ const s = setup(entries, {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.view.isBluxTodo = t => t.domain === 'blux';
+ s.view.scopedCategoryLabel = (_scope, cat) => cat === 'Blux' ? 'Blux 通用' : cat;
+ s.view.todoNotes = [
+  {id: 'nCD', text: 'Cricket Dispenser（CD）', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nWait', text: '等需求', parent: {kind: 'note', key: 'nCD'}},
+  {id: 'nSide', text: 'side project', parent: {kind: 'domain', key: 'blux'}}
+ ];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ s.view.render();
+
+ const scopedCat = s.root.querySelector('.jv-scoped-cat');
+ assert.equal(s.view.mapItemKey(scopedCat), 'category:Blux', 'mapItemKey recognizes .jv-scoped-cat');
+
+ const findScopedHead = text => s.root.querySelectorAll('.jv-mind-domain-head').find(h => h.textContent.includes(text));
+ const cdHead = findScopedHead('Cricket Dispenser');
+ const sideHead = findScopedHead('side project');
+ sideHead.rect = {top: 200, height: 40};
+
+ await cdHead.fire('dragstart', {dataTransfer: transfer()});
+ // Top edge (rel = 0.1 < 0.2) -> sibling slot with zero-shift class and no child drop highlight on sideHead
+ await sideHead.fire('dragover', {clientY: 204, dataTransfer: transfer()});
+ const ghost = s.root.querySelector('.jv-drop-ghost');
+ assert.ok(ghost.classList.contains('is-sibling-slot'), 'sibling drop marks ghost as zero-shift sibling slot');
+ assert.equal(sideHead.classList.contains('is-drop-target'), false, 'sibling drop does not highlight target node as child parent');
+
+ // Inside widened child zone (rel = 0.25, within 0.2..0.8) -> child drop clears sibling-slot and highlights sideHead
+ await sideHead.fire('dragover', {clientY: 210, dataTransfer: transfer()});
+ assert.equal(ghost.classList.contains('is-sibling-slot'), false, 'child drop renders normal child ghost pill');
+ assert.equal(sideHead.classList.contains('is-drop-target'), true, 'child drop highlights target node');
+ await sideHead.fire('drop', {clientY: 210});
+
+ const cdNote = s.view.todoNotes.find(n => n.id === 'nCD');
+ const waitNote = s.view.todoNotes.find(n => n.id === 'nWait');
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nSide'}, 'CD nests under side project');
+ assert.deepEqual({...waitNote.parent}, {kind: 'note', key: 'nCD'}, 'CD keeps its child 等需求 intact');
+
+ // Cycle guard prevents reparenting CD under its own descendant 等需求
+ await s.view.applyMapDrop({kind: 'note', key: 'nCD'}, {kind: 'note', key: 'nWait'}, ['note:nCD']);
+ assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nSide'}, 'note cycle guard preserves parent');
+});
+
+test('done-retention unifies task cards and text notes across show-all, hide-all, weekly report reset, and single-note context hide', async () => {
+ const now = Date.now();
+ const oldDone = todo({path: 'SnC/待办/课题与任务/上周任务.md', title: '上周任务', status: 'done', category: 'SnC/课题与任务', domain: 'research', updated: '2026-11-20'});
+ const openTask = todo({path: 'SnC/待办/课题与任务/本周任务.md', title: '本周任务', status: 'todo', category: 'SnC/课题与任务', domain: 'research'});
+ const s = setup([oldDone, openTask], {canvas: true});
+ s.view.route = 'todo-snc';
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'snc'); };
+ s.view.isScopedTodo = (_scope, t) => t.category.startsWith('SnC/');
+ s.view.scopedDomainObj = () => ({id: 'snc', name: 'SnC', prefixes: ['SnC']});
+ s.view.scopedCategoryLabel = (_scope, cat) => cat.replace(/^SnC\//, '');
+ s.view.todoNotes = [
+  {id: 'nLegacyDone', text: '数据准备：上传至 SnC 服务器', parent: {kind: 'domain', key: 'snc'}, done: true},
+  {id: 'nThisWeek', text: '本周新完成节点', parent: {kind: 'domain', key: 'snc'}}
+ ];
+ s.plugin.todos.mapMeta = {placements: {}, aliases: {}, labels: [], domains: [], categoryDomains: {}, order: {}, removedCategories: [], removedDomains: []};
+ s.plugin.settings = {
+  doneRetention: {
+   scopes: {snc: {mode: 'manual', days: 7, cutoff: '', resetAt: now - 10000, hidden: []}},
+   doneAt: {[oldDone.path]: now - 86400000 * 10}
+  }
+ };
+ s.view.render();
+
+ const noteIds = () => s.root.querySelectorAll('.jv-scoped-note,.jv-note').map(n => n.dataset.noteId);
+ const cardPaths = () => s.root.querySelectorAll('.jv-card').map(c => c.dataset.todoPath);
+
+ // 1. Last week's done task and legacy done note before resetAt are hidden in manual mode.
+ assert.equal(cardPaths().includes(oldDone.path), false, 'old done task hidden after report reset');
+ assert.equal(noteIds().includes('nLegacyDone'), false, 'legacy done note hidden after report reset');
+ assert.equal(noteIds().includes('nThisWeek'), true);
+
+ // 2. Checking off this week's note keeps it visible and surfaces the 已汇报 · 1 button.
+ await s.view.toggleMapNoteDone(s.view.todoNotes.find(n => n.id === 'nThisWeek'));
+ assert.equal(noteIds().includes('nThisWeek'), true, 'newly checked note stays visible for this week');
+ const resetBtn = s.root.querySelector('.jv-done-reset');
+ assert.ok(resetBtn && resetBtn.textContent.includes('已汇报 · 1'), 'reported button counts retained done text notes');
+
+ // 3. Right-clicking a done note offers 隐藏此已完成项 and hides only that note.
+ s.menus.length = 0;
+ s.view.mapNoteMenu(s.view.todoNotes.find(n => n.id === 'nThisWeek'), {clientX: 10, clientY: 10});
+ const hideItem = s.menus.at(-1).items.find(i => i.title === '隐藏此已完成项');
+ assert.ok(hideItem, 'done note context menu exposes single-item hide');
+ hideItem.cb();
+ assert.equal(noteIds().includes('nThisWeek'), false, 'single-item hide removes only that done note');
+
+ // 4. Switching to 全部展示 shows all done tasks & notes (including previously hidden/reset ones).
+ const trigger = s.root.querySelector('.jv-done-trigger');
+ await trigger.fire('click');
+ const showAllBtn = s.root.querySelectorAll('.jv-done-opt').find(b => b.textContent.includes('全部展示'));
+ assert.ok(showAllBtn, 'popover includes 全部展示 preset');
+ await showAllBtn.fire('click');
+ assert.equal(cardPaths().includes(oldDone.path), true, 'show-all displays old done task');
+ assert.equal(noteIds().includes('nLegacyDone'), true, 'show-all displays legacy done note');
+ assert.equal(noteIds().includes('nThisWeek'), true, 'show-all displays individually hidden note');
+
+ // 5. Clicking 已汇报 from 全部展示 switches back to manual mode and collapses all current done items.
+ const resetAllBtn = s.root.querySelector('.jv-done-reset');
+ assert.ok(resetAllBtn && resetAllBtn.textContent.includes('已汇报 · 3'));
+ await resetAllBtn.fire('click');
+ assert.equal(s.view.doneRule('snc').mode, 'manual');
+ assert.equal(cardPaths().includes(oldDone.path), false);
+ assert.equal(noteIds().includes('nLegacyDone'), false);
+ assert.equal(noteIds().includes('nThisWeek'), false);
+
+ // 6. Switching to 全部隐藏 hides every done item immediately.
+ await s.root.querySelector('.jv-done-trigger').fire('click');
+ const hideAllBtn = s.root.querySelectorAll('.jv-done-opt').find(b => b.textContent.includes('全部隐藏'));
+ assert.ok(hideAllBtn, 'popover includes 全部隐藏 preset');
+ await hideAllBtn.fire('click');
+ assert.equal(s.view.doneRule('snc').mode, 'none');
+ assert.equal(cardPaths().includes(oldDone.path), false);
+ assert.equal(noteIds().includes('nLegacyDone'), false);
+});
+
+test('scoped todo board decouples mindmap placement from file path and category', () => {
+ const virtualRat = todo({
+  path: '待办/我是这个领域的专家/阅读与学习/虚拟鼠 强化学习.md',
+  title: '虚拟鼠 强化学习',
+  status: 'todo',
+  category: '我是这个领域的专家/阅读与学习',
+  domain: 'research'
+ });
+ const subTask = todo({
+  path: '待办/PhD-开题与选题/子任务.md',
+  title: '子任务',
+  status: 'todo',
+  category: 'PhD-开题与选题',
+  domain: 'research'
+ });
+ const bluxLocal = todo({
+  path: '待办/Blux/本地任务.md',
+  title: '本地任务',
+  status: 'todo',
+  category: 'Blux',
+  domain: 'blux'
+ });
+ const movedOut = todo({
+  path: '待办/Blux/外移任务.md',
+  title: '外移任务',
+  status: 'todo',
+  category: 'Blux',
+  domain: 'blux'
+ });
+ const s = setup([virtualRat, subTask, bluxLocal, movedOut], {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.scopedDomainObj = scope => scope === 'blux' ? {id: 'blux', name: 'Blux', prefixes: ['Blux']} : null;
+ s.view.isScopedTodo = (scope, t) => s.view.matchesTodoScope(scope, t);
+ s.view.todoNotes = [{id: 'nLearn', text: 'Learning', parent: {kind: 'domain', key: 'blux'}}];
+ s.plugin.todos.mapMeta = {
+  placements: {
+   [virtualRat.path]: 'nLearn',
+   [subTask.path]: 'task:' + virtualRat.path,
+   [movedOut.path]: 'domain:life'
+  },
+  aliases: {},
+  labels: [],
+  domains: [],
+  categoryDomains: {},
+  order: {},
+  removedCategories: [],
+  removedDomains: []
+ };
+ s.view.todoScopedBoard(s.root, 'blux');
+
+ const cards = s.root.querySelectorAll('.jv-card').map(c => c.dataset.todoPath);
+ assert.equal(cards.includes(virtualRat.path), true, 'cross-path task mounted under Blux note appears in Blux');
+ assert.equal(cards.includes(subTask.path), true, 'task mounted under cross-path Blux task also appears in Blux');
+ assert.equal(cards.includes(bluxLocal.path), true, 'unplaced Blux task appears in Blux');
+ assert.equal(cards.includes(movedOut.path), false, 'Blux file placed under another domain is excluded from Blux');
+
+ const cats = s.root.querySelectorAll('.jv-scoped-cat').map(c => c.dataset.category);
+ assert.equal(cats.includes('我是这个领域的专家/阅读与学习'), false, 'cross-path mounted card does not create a foreign category branch');
+ assert.equal(cats.includes('PhD-开题与选题'), false, 'task-mounted cross-path card does not create a foreign category branch');
 });

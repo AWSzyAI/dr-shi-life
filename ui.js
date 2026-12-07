@@ -1134,19 +1134,19 @@ class LifeView extends ItemView {
   }
 
   isSncTodo(t) {
-    return TODO_SCOPES.snc.matchTodo(t, this.scopedDomainObj?.('snc'));
+    return this.matchesTodoScope ? this.matchesTodoScope('snc', t) : TODO_SCOPES.snc.matchTodo(t, this.scopedDomainObj?.('snc'));
   }
 
   isBluxTodo(t) {
-    return TODO_SCOPES.blux.matchTodo(t, this.scopedDomainObj?.('blux'));
+    return this.matchesTodoScope ? this.matchesTodoScope('blux', t) : TODO_SCOPES.blux.matchTodo(t, this.scopedDomainObj?.('blux'));
   }
 
   isYelabTodo(t) {
-    return TODO_SCOPES.yelab.matchTodo(t, this.scopedDomainObj?.('yelab'));
+    return this.matchesTodoScope ? this.matchesTodoScope('yelab', t) : TODO_SCOPES.yelab.matchTodo(t, this.scopedDomainObj?.('yelab'));
   }
 
   isZenglabTodo(t) {
-    return TODO_SCOPES.zenglab.matchTodo(t, this.scopedDomainObj?.('zenglab'));
+    return this.matchesTodoScope ? this.matchesTodoScope('zenglab', t) : TODO_SCOPES.zenglab.matchTodo(t, this.scopedDomainObj?.('zenglab'));
   }
 
   isScopedTodo(scope, t) {
