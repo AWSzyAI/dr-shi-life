@@ -557,3 +557,119 @@ test('mindmap canvas pans horizontally on Windows Shift+wheel whether delta stay
     f.cleanup();
   }
 });
+
+test('mindmap canvas Windows Ctrl+wheel zooms smoothly in bounded steps from 75% without jumping to 250%', () => {
+  const f = makeCanvasFixture();
+  try {
+    // Start at 75% (typical initial fit for Blux / dense mindmap)
+    f.view.k = 0.75;
+    f.view.x = 0;
+    f.view.y = 0;
+
+    // 1. Windows Chromium mouse wheel 1 notch up (deltaY = -100, deltaMode = 0)
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -100, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.84 && f.view.k < 0.94, `expected ~88% after -100 notch from 75%, got ${(f.view.k * 100).toFixed(1)}%`);
+
+    // Reverse notch (+100) restores exact 75%
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: 100, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(Math.abs(f.view.k - 0.75) < 1e-6, `expected exact 75% after reversible +100 notch, got ${f.view.k}`);
+
+    // 2. Windows 120px mouse driver notch (-120 / +120)
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -120, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.85 && f.view.k < 0.95, `expected ~89% after -120 notch from 75%, got ${(f.view.k * 100).toFixed(1)}%`);
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: 120, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(Math.abs(f.view.k - 0.75) < 1e-6, `expected exact 75% after +120 notch, got ${f.view.k}`);
+
+    // 3. Line mode (deltaMode = 1, Windows 3 lines per notch)
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -3, deltaMode: 1, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.84 && f.view.k < 0.94, `expected smooth zoom for deltaMode=1 (-3 lines), got ${(f.view.k * 100).toFixed(1)}%`);
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: 3, deltaMode: 1, clientX: 400, clientY: 300 });
+    assert.ok(Math.abs(f.view.k - 0.75) < 1e-6, `expected exact 75% after +3 lines, got ${f.view.k}`);
+
+    // 4. Page mode (deltaMode = 2, Windows "one screen at a time", deltaY = -1) must NOT multiply by clientHeight
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -1, deltaMode: 2, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.84 && f.view.k < 0.94, `expected smooth zoom for deltaMode=2 (-1 page), got ${(f.view.k * 100).toFixed(1)}%`);
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: 1, deltaMode: 2, clientX: 400, clientY: 300 });
+    assert.ok(Math.abs(f.view.k - 0.75) < 1e-6, `expected exact 75% after +1 page, got ${f.view.k}`);
+
+    // 5. Trackpad pinch (small/fractional ctrl+wheel deltas) stays smooth and responsive
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -5, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.77 && f.view.k < 0.81, `expected gentle pinch step for deltaY=-5, got ${(f.view.k * 100).toFixed(1)}%`);
+
+    // 6. Extreme deltaY is still bounded per event (never jumps straight to 250%)
+    f.view.k = 0.75;
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -1200, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k < 0.95, `expected bounded step even on deltaY=-1200, got ${(f.view.k * 100).toFixed(1)}%`);
+
+    // 7. macOS Cmd+wheel (metaKey) including page mode stays bounded and smooth
+    f.view.k = 0.75;
+    f.map.dispatch('wheel', { metaKey: true, ctrlKey: false, deltaY: -100, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.85 && f.view.k < 0.95, `expected smooth Cmd+wheel zoom, got ${(f.view.k * 100).toFixed(1)}%`);
+    f.view.k = 0.75;
+    f.map.dispatch('wheel', { metaKey: true, ctrlKey: false, deltaY: -1, deltaMode: 2, clientX: 400, clientY: 300 });
+    assert.ok(f.view.k > 0.85 && f.view.k < 0.95, `expected smooth Cmd+wheel page zoom, got ${(f.view.k * 100).toFixed(1)}%`);
+
+    // 8. Zero / non-finite deltaY is a no-op
+    f.view.k = 0.75;
+    assert.equal(mapCanvas.wheelZoomFactor({ ctrlKey: true, deltaY: 0, deltaMode: 0 }), 1);
+    assert.equal(mapCanvas.wheelZoomFactor({ ctrlKey: true, deltaY: Number.NaN, deltaMode: 0 }), 1);
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: 0, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.equal(f.view.k, 0.75);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('installTreeCanvas and installCanvasGestures guard against duplicate listener binding on the same element', () => {
+  const f = makeCanvasFixture();
+  try {
+    const el = (p, tag, cls, txt) => {
+      const n = p.ownerDocument.createElement(tag);
+      if (cls) n.className = cls;
+      if (txt !== undefined) n.textContent = txt;
+      p.appendChild(n);
+      return n;
+    };
+    const btn = (p, label, onClick, cls) => {
+      const b = el(p, 'button', cls);
+      el(b, 'span', '', label);
+      b.addEventListener('click', onClick);
+      return b;
+    };
+
+    const wheelListenersBefore = (f.map.events.wheel || []).length;
+    const zoomBarsBefore = f.map.querySelectorAll('.jv-map-zoom').length;
+    const svgsBefore = f.map.querySelectorAll('.jv-map-links').length;
+    let setupCalls = 0;
+
+    // Re-installing on the same map must return the existing handle and NOT add duplicate listeners or DOM chrome
+    const secondHandle = mapCanvas.installTreeCanvas({
+      host: {},
+      map: f.map,
+      viewState: f.view,
+      onSetupEditing: () => { setupCalls += 1; },
+      el,
+      btn
+    });
+    assert.equal(secondHandle, f.handle);
+    assert.equal(setupCalls, 0);
+    assert.equal((f.map.events.wheel || []).length, wheelListenersBefore);
+    assert.equal(f.map.querySelectorAll('.jv-map-zoom').length, zoomBarsBefore);
+    assert.equal(f.map.querySelectorAll('.jv-map-links').length, svgsBefore);
+
+    // Single wheel tick must apply zoom factor exactly once (not squared)
+    f.view.k = 0.75;
+    const expected = 0.75 * mapCanvas.wheelZoomFactor({ ctrlKey: true, deltaY: -120, deltaMode: 0 });
+    f.map.dispatch('wheel', { ctrlKey: true, deltaY: -120, deltaMode: 0, clientX: 400, clientY: 300 });
+    assert.ok(Math.abs(f.view.k - expected) < 1e-6, `expected single-step ${expected}, got ${f.view.k}`);
+
+    // Re-installing canvas gestures on the same element returns the existing gesture controller without duplicating listeners
+    const touchListenersBefore = (f.map.events.touchstart || []).length;
+    const g1 = mapCanvas.installCanvasGestures({ element: f.map, getView: () => f.view, setView: () => {}, clamp: k => k });
+    const g2 = mapCanvas.installCanvasGestures({ element: f.map, getView: () => f.view, setView: () => {}, clamp: k => k });
+    assert.equal(g1, g2);
+    assert.equal((f.map.events.touchstart || []).length, touchListenersBefore);
+  } finally {
+    f.cleanup();
+  }
+});

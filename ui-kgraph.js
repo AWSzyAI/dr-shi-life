@@ -605,11 +605,13 @@ const __kgraphViewMethods = {
       e.preventDefault();
       e.stopPropagation?.();
       if (e.ctrlKey && kgGestures?.shouldSkipCtrlWheel?.()) return;
+      const factor = (e.ctrlKey || e.metaKey)
+        ? (typeof wheelZoomFactor === 'function' ? wheelZoomFactor(e) : 1)
+        : (e.deltaY ? (e.deltaY < 0 ? 1.12 : 0.89) : 1);
+      if (factor === 1) return;
       view.autoFit = false;
       const r = canvas.getBoundingClientRect();
       const px = e.clientX - r.left, py = e.clientY - r.top;
-      const unit = e.deltaMode === 1 ? 16 : 1;
-      const factor = e.ctrlKey ? Math.exp(-e.deltaY * unit * 0.012) : (e.deltaY < 0 ? 1.12 : 0.89);
       const nextK = clampKg(view.k * factor);
       view.x = px - (px - view.x) * (nextK / view.k);
       view.y = py - (py - view.y) * (nextK / view.k);

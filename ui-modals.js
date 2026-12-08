@@ -6,7 +6,7 @@ const {ResourceData, RESOURCE_MAP_PATH, RESOURCE_PALETTE} = typeof __resourceDat
 const {IdeaData, IDEA_ROOT, IDEA_NODES_PATH, IDEA_CARDS_DIR, IDEA_MAP_PATH, IDEA_PALETTE, IDEA_STAGES, IDEA_STAGE_LABEL, IDEA_ACTIVITIES, IDEA_ACTIVITY_LABEL, IDEA_PRIORITIES, isIdeaLive} = typeof __ideaData !== 'undefined' ? __ideaData : {};
 const {KnowledgeGraphData, KGRAPH_PATH, KGRAPH_CANVAS_DEFAULT, KG_MASTERY, KG_MASTERY_LABEL, KG_KIND_LABEL, KG_EDGE_LABEL, filterGraphState, buildAgentPrompt} = typeof __kgraphData !== 'undefined' ? __kgraphData : {};
 const {renderInlineMindmap, renderInlineLinks, tokenizeInlineLinks, openInlineLink} = typeof __mindmap !== 'undefined' ? __mindmap : {};
-const {stageBox, drawTreeLinks, installCanvasGestures, installTreeCanvas, createAddOverlay, placeAddOverlay, revealInCanvas, edgePanCanvas, openStageInput, parseOutlineText} = typeof __mapCanvas !== 'undefined' ? __mapCanvas : {};
+const {stageBox, drawTreeLinks, wheelZoomFactor, installCanvasGestures, installTreeCanvas, createAddOverlay, placeAddOverlay, revealInCanvas, edgePanCanvas, openStageInput, parseOutlineText} = typeof __mapCanvas !== 'undefined' ? __mapCanvas : {};
 const {CollectionData, normalizeCollectionURL, parseLinkInput} = __collectionData;
 const {ImageData, isImagePath} = __imageData;
 const {ImageOrganizer} = __imageOrganizer;

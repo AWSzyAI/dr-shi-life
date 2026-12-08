@@ -433,3 +433,46 @@ test('inline xmind canvas pans horizontally on Shift+wheel when deltaY is non-ze
     global.requestAnimationFrame = prevRaf;
   }
 });
+
+test('inline xmind canvas Windows Ctrl+wheel zooms smoothly across pixel, line, and page deltaMode without jumping to 250%', async () => {
+  const prevRaf = global.requestAnimationFrame;
+  global.requestAnimationFrame = fn => { fn(); return 0; };
+  try {
+    const { doc } = makeDom();
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const handle = mm.renderInlineMindmap({
+      plugin: {}, app: { vault: { getAbstractFileByPath: () => null }, workspace: {} },
+      source: '主题\n- 分支1\n- 分支2', container: host, ctx: { sourcePath: 'note.md' }, setIcon: () => {}, Notice: class {}
+    });
+    const stage = handle.map.querySelector('.jv-md-stage');
+    const parseScale = () => Number(String(stage.style.transform || '').match(/scale\(([-\d.]+)\)/)?.[1]);
+    const k0 = parseScale();
+    assert.ok(Number.isFinite(k0) && k0 > 0);
+
+    // One Windows Ctrl+wheel notch up (deltaY = -120) must zoom by ~18%, never jumping to 2.5
+    await handle.map.fire('wheel', { ctrlKey: true, deltaY: -120, deltaMode: 0, clientX: 200, clientY: 150 });
+    const k1 = parseScale();
+    assert.ok(k1 > k0 * 1.12 && k1 < k0 * 1.25, `expected bounded single-notch zoom from ${k0}, got ${k1}`);
+
+    // Reverse notch (+120) returns to original scale
+    await handle.map.fire('wheel', { ctrlKey: true, deltaY: 120, deltaMode: 0, clientX: 200, clientY: 150 });
+    const k2 = parseScale();
+    assert.ok(Math.abs(k2 - k0) < 1e-4, `expected reversible zoom back to ${k0}, got ${k2}`);
+
+    // Page mode (deltaMode = 2, deltaY = -1) stays bounded
+    await handle.map.fire('wheel', { ctrlKey: true, deltaY: -1, deltaMode: 2, clientX: 200, clientY: 150 });
+    const k3 = parseScale();
+    assert.ok(k3 > k0 * 1.12 && k3 < k0 * 1.25, `expected bounded page-mode zoom from ${k0}, got ${k3}`);
+
+    // Line mode (deltaMode = 1, deltaY = -3) stays bounded
+    await handle.map.fire('wheel', { ctrlKey: true, deltaY: 1, deltaMode: 2, clientX: 200, clientY: 150 });
+    await handle.map.fire('wheel', { ctrlKey: true, deltaY: -3, deltaMode: 1, clientX: 200, clientY: 150 });
+    const k4 = parseScale();
+    assert.ok(k4 > k0 * 1.12 && k4 < k0 * 1.25, `expected bounded line-mode zoom from ${k0}, got ${k4}`);
+
+    handle.cleanup();
+  } finally {
+    global.requestAnimationFrame = prevRaf;
+  }
+});
