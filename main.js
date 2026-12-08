@@ -923,21 +923,34 @@ class TodoData {
   // 导图里的文字节点（不是任务卡）：存在 待办/导图节点.json。读失败返回 null，界面据此拒绝写入，避免覆盖。
   get notesPath() { return NOTES_PATH; }
   async loadNotes() {
+    if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+    const ver = (this._notesVersion = (this._notesVersion || 0) + 1);
     const adapter = this.app.vault.adapter;
-    this.mapMeta = cleanMapMeta({});
-    this.mapHasCollapsed = false;
-    this.mapHasDoneRetention = false;
-    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) return [];
+    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) {
+      if (ver === this._notesVersion) {
+        this.mapMeta = cleanMapMeta({});
+        this.mapHasCollapsed = false;
+        this.mapHasDoneRetention = false;
+        this._lastNotes = [];
+      }
+      return [];
+    }
     try {
       const data = JSON.parse(await adapter.read(NOTES_PATH));
       const nodes = Array.isArray(data) ? data : data?.nodes;
       if (!Array.isArray(nodes)) return null;
+      const cleanNodes = nodes
+        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
+        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
+      if (ver !== this._notesVersion) {
+        if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+        return this._lastNotes ? this._lastNotes.map(n => ({ ...n, parent: { ...n.parent } })) : cleanNodes;
+      }
       this.mapHasCollapsed = !Array.isArray(data) && Array.isArray(data?.collapsed);
       this.mapHasDoneRetention = !Array.isArray(data) && Boolean(data?.doneRetention && typeof data.doneRetention === 'object' && !Array.isArray(data.doneRetention));
       this.mapMeta = cleanMapMeta(Array.isArray(data) ? {} : data);
-      return nodes
-        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
-        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
+      this._lastNotes = cleanNodes.map(n => ({ ...n, parent: { ...n.parent } }));
+      return cleanNodes;
     } catch (error) { console.error('[dr-shi-life] 导图节点读取失败', error); return null; }
   }
   async saveNotes(nodes) {
@@ -948,10 +961,17 @@ class TodoData {
     });
     const meta = cleanMapMeta(this.mapMeta || {});
     this.mapMeta = meta;
+    this._notesVersion = (this._notesVersion || 0) + 1;
+    this._lastNotes = clean.map(n => ({ ...n, parent: { ...n.parent } }));
     const body = JSON.stringify({ about: '待办看板思维导图里的文字节点（不是任务卡）。parent.kind: domain | category | task | note；同一父节点下按数组顺序排列；done: true 表示该文字节点已勾选完成（导图里显示删除线）。placements：任务卡路径 → 挂在哪个文字节点（节点 id）、领域（domain:<id>）或父任务卡（task:<路径>）下，只影响导图显示，不移动文件。order：导图里兄弟节点的手动顺序。removedCategories / removedDomains：导图里已删除的分类和领域（只影响显示，文件夹待 Agent 整理）；里面没挂到别处的卡片显示在「待安置」（placements 值 domain:inbox）。aliases：root / domain:<id> / category:<路径> 的显示名。labels：四象限的颜色标签，卡片 frontmatter 的 label 写标签 id。domains：自定义领域，prefixes 是归入它的分类路径前缀；proposed=true 表示还只是提议，等 Agent 按 Agent/任务包/待办整理.md 落实。categoryDomains：分类 → 导图里拖到的领域 id，文件夹还没搬，同样等 Agent 落实。collapsed：思维导图折叠状态（跨设备同步）。doneRetention：已完成进度保留规则与汇报重置点（跨设备同步）。', nodes: clean, placements: meta.placements, aliases: meta.aliases, labels: meta.labels, domains: meta.domains, categoryDomains: meta.categoryDomains, order: meta.order, removedCategories: meta.removedCategories, removedDomains: meta.removedDomains, collapsed: meta.collapsed, doneRetention: meta.doneRetention }, null, 1) + '\n';
-    await this.app.vault.adapter.write(NOTES_PATH, body);
-    this.mapHasCollapsed = true;
-    this.mapHasDoneRetention = true;
+    const prev = this._notesWriteQueue || Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      await this.app.vault.adapter.write(NOTES_PATH, body);
+      this.mapHasCollapsed = true;
+      this.mapHasDoneRetention = true;
+    });
+    this._notesWriteQueue = next;
+    await next;
   }
 
   // 改标题：同时改 H1 和文件名（同目录不重名），产出目录不动。BluxOb 卡片按原库目录规范只改 H1，不重命名文件以保 Deck 绑定。返回新路径。
@@ -6925,17 +6945,23 @@ class TodoCreateModal extends Modal {
       e.preventDefault();
       if (submit.disabled) return;
       submit.disabled = true; err.textContent = '';
+      this.view.todoMutating = true;
+      clearTimeout(this.view.refreshTimer);
       try {
         const payload = {title: title.value, category: cat.value, summary: summary.value, due: due.value, detail: detail.value};
         if (win.value.trim()) payload.window = win.value.trim();
         const file = await this.view.plugin.todos.create(payload);
+        this.view.plugin.todos.invalidate?.(file?.path);
         new Notice('已建卡：' + cat.value);
-        await this.preset.onCreated?.(file);
+        await this.preset.onCreated?.(file, cat.value);
         this.close();
         await this.view.refresh(['todos']);
       } catch (x) {
         submit.disabled = false;
         err.textContent = x.message;
+      } finally {
+        this.view.todoMutating = false;
+        this.view.pendingRefresh = false;
       }
     });
     setTimeout(() => title.focus(), 30);
@@ -7904,7 +7930,7 @@ const __todoViewMethods = {
       for (const domain of domains) {
         const items = domainGroups.get(domain.id);
         if (domain.inbox && !inbox.length && !this.mapPlacedUnder('domain', 'inbox').length) continue;
-        if (!items.length && !domain.custom) continue;
+        if (!items.length && !domain.custom && !this.mapNotesUnder('domain', domain.id).length && !this.mapPlacedUnder('domain', domain.id).length) continue;
         const size = items.reduce((sum, [, entries]) => sum + Math.max(1, entries.length), 0) + 1;
         const side = weight.right <= weight.left ? 'right' : 'left';
         weight[side] += size;
@@ -7933,7 +7959,8 @@ const __todoViewMethods = {
     const titleText = cfg.boardTitle, rootDefault = cfg.title;
     const matchScope = t => this.isScopedTodo(scope, t);
     const allScopeTodos = (this.todos || []).filter(matchScope);
-    const defaultCat = allScopeTodos.find(isOpen)?.category || allScopeTodos[0]?.category || cfg.defaultCategory;
+    const scopeNativeTodos = allScopeTodos.filter(t => cfg.matchCategory(t.category));
+    const defaultCat = scopeNativeTodos.find(isOpen)?.category || scopeNativeTodos[0]?.category || cfg.defaultCategory;
 
     const h = el(body, 'header', 'jv-board-head');
     el(el(h, 'div', ''), 'h1', 'jv-greet', titleText);
@@ -7944,7 +7971,18 @@ const __todoViewMethods = {
       const b = btn(sw, label, () => { if (!active) this.navigate(route); }, 'jv-view-tab' + (active ? ' is-active' : ''), sym);
       b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(active));
     }
-    btn(actions, '新建待办', () => new TodoCreateModal(this, {category: defaultCat}).open(), 'jv-btn is-primary', 'plus');
+    btn(actions, '新建待办', () => new TodoCreateModal(this, {
+      category: defaultCat,
+      onCreated: async (file, createdCategory) => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        if (!cfg.matchCategory(createdCategory) || !meta.removedCategories.includes(createdCategory) || meta.placements[file.path]) return;
+        const targetDomainId = this.scopedDomainObj(scope)?.id || cfg.fallbackDomainId;
+        meta.placements[file.path] = 'domain:' + targetDomainId;
+        this.todoSel = {kind: 'task', key: file.path};
+        try { await this.saveMapNotes(); } catch (error) { delete meta.placements[file.path]; throw error; }
+      }
+    }).open(), 'jv-btn is-primary', 'plus');
     if (cfg.showBluxCloud) btn(actions, 'Blux 云看板', () => this.openBluxBoard(), 'jv-btn', 'cloud');
 
     const bar = el(body, 'div', 'jv-filters jv-scoped-filters');
@@ -8581,6 +8619,7 @@ const __todoViewMethods = {
         if (TODO_SCOPES[ref.key]) return TODO_SCOPES[ref.key].defaultCategory;
         const d = this.allDomains().find(x => x.id === ref.key);
         if (d && (d.name === 'SnC' || (d.prefixes || []).includes('SnC'))) return 'SnC/课题与任务';
+        if (d?.prefixes?.length) return d.prefixes[0];
         return todoScopeForRoute(this.route)?.defaultCategory || '';
       }
       if (ref.kind !== 'note') return '';
@@ -8588,15 +8627,124 @@ const __todoViewMethods = {
     }
     return '';
   },
+  createTodoUnderNote(note) {
+    if (!note?.id) return;
+    new TodoCreateModal(this, {
+      category: this.mapNoteCategory(note),
+      onCreated: async file => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        const hadPrev = Object.prototype.hasOwnProperty.call(meta.placements, file.path);
+        const prevPlacement = meta.placements[file.path];
+        const noteKey = 'note:' + note.id;
+        const wasCollapsed = Boolean(this.todoCollapsed?.has(noteKey));
+        meta.placements[file.path] = note.id;
+        if (wasCollapsed) {
+          this.todoCollapsed.delete(noteKey);
+          if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+        }
+        try { await this.saveMapNotes(); } catch (error) {
+          if (hadPrev) meta.placements[file.path] = prevPlacement; else delete meta.placements[file.path];
+          if (wasCollapsed) {
+            this.todoCollapsed.add(noteKey);
+            if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+          }
+          throw error;
+        }
+        this.todoSel = {kind: 'task', key: file.path};
+      }
+    }).open();
+  },
   convertMapNote(note) {
+    const parent = note?.parent ? {kind: note.parent.kind, key: note.parent.key} : null;
     new TodoCreateModal(this, {
       title: note.text,
       category: this.mapNoteCategory(note),
-      onCreated: async file => {
-        for (const n of this.todoNotes) if (n.parent?.kind === 'note' && n.parent.key === note.id) n.parent = {kind: 'task', key: file.path};
+      onCreated: async (file, createdCategory) => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        const oldNoteKey = 'note:' + note.id;
+        const newTaskKey = 'task:' + file.path;
+        const prevNotes = this.todoNotes.map(n => ({...n, parent: n.parent ? {...n.parent} : n.parent}));
+        const prevPlacements = {...meta.placements};
+        const prevOrder = Object.fromEntries(Object.entries(meta.order || {}).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+        const prevCollapsed = this.todoCollapsed ? new Set(this.todoCollapsed) : null;
+        const ret = this.ensureDoneRetention?.();
+        const prevDoneAt = ret?.doneAt ? {...ret.doneAt} : null;
+        const prevHidden = ret?.scopes ? Object.fromEntries(Object.entries(ret.scopes).map(([k, sc]) => [k, [...(sc.hidden || [])]])) : null;
+
+        for (const n of this.todoNotes) {
+          if (n.parent?.kind === 'note' && n.parent.key === note.id) n.parent = {kind: 'task', key: file.path};
+        }
+        for (const [p, v] of Object.entries(meta.placements)) {
+          if (v === note.id && p !== file.path) meta.placements[p] = newTaskKey;
+        }
+
+        let keepParentOrder = false;
+        if (parent?.kind === 'note' && parent.key && parent.key !== note.id && this.todoNotes.some(n => n.id === parent.key)) {
+          meta.placements[file.path] = parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'task' && parent.key && parent.key !== file.path) {
+          meta.placements[file.path] = 'task:' + parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'domain' && parent.key) {
+          meta.placements[file.path] = 'domain:' + parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'category' && parent.key) {
+          if (!createdCategory || createdCategory === parent.key) {
+            delete meta.placements[file.path];
+            keepParentOrder = true;
+          }
+        }
+
+        if (meta.order[oldNoteKey]) {
+          meta.order[newTaskKey] = meta.order[oldNoteKey];
+          delete meta.order[oldNoteKey];
+        }
+        const parentKey = parent?.kind && parent?.key ? parent.kind + ':' + parent.key : '';
+        for (const [k, list] of Object.entries(meta.order)) {
+          if (!Array.isArray(list) || !list.includes(oldNoteKey)) continue;
+          const isParentList = keepParentOrder && parentKey && (k === parentKey || k === parentKey + ':left' || k === parentKey + ':right');
+          if (isParentList) {
+            meta.order[k] = list.map(v => v === oldNoteKey ? newTaskKey : v);
+          } else {
+            const filtered = list.filter(v => v !== oldNoteKey);
+            if (filtered.length) meta.order[k] = filtered;
+            else delete meta.order[k];
+          }
+        }
+
+        if (this.todoCollapsed) {
+          if (this.todoCollapsed.has(oldNoteKey)) {
+            this.todoCollapsed.delete(oldNoteKey);
+            this.todoCollapsed.add(newTaskKey);
+          }
+          if (parentKey) this.todoCollapsed.delete(parentKey);
+          if (parent?.kind === 'category' && parent.key) this.todoCollapsed.delete(parent.key);
+          if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+        }
+
+        if (ret) {
+          delete ret.doneAt?.[oldNoteKey];
+          for (const sc of Object.values(ret.scopes || {})) {
+            if (Array.isArray(sc?.hidden) && sc.hidden.includes(oldNoteKey)) sc.hidden = sc.hidden.filter(v => v !== oldNoteKey);
+          }
+        }
+
         this.todoNotes = this.todoNotes.filter(n => n.id !== note.id);
         this.todoSel = {kind: 'task', key: file.path};
-        await this.saveMapNotes();
+        try { await this.saveMapNotes(); } catch (error) {
+          this.todoNotes = prevNotes;
+          meta.placements = prevPlacements;
+          meta.order = prevOrder;
+          if (prevCollapsed) {
+            this.todoCollapsed = prevCollapsed;
+            if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+          }
+          if (ret && prevDoneAt) ret.doneAt = prevDoneAt;
+          if (ret && prevHidden) for (const [k, list] of Object.entries(prevHidden)) if (ret.scopes[k]) ret.scopes[k].hidden = list;
+          throw error;
+        }
       }
     }).open();
   },
@@ -9106,6 +9254,7 @@ const __todoViewMethods = {
     }
     menu.addItem(i => i.setTitle(note.done ? '恢复为未完成' : '标为完成').setIcon(note.done ? 'rotate-ccw' : 'check').onClick(() => this.toggleMapNoteDone(note).catch(report)));
     menu.addItem(i => i.setTitle('编辑文字').setIcon('pencil').onClick(() => { const node = this.findMapNode({kind: 'note', key: note.id}); if (node) { this.mapSelect(node); this.mapEdit(); } }));
+    menu.addItem(i => i.setTitle('新建子卡片').setIcon('file-plus').onClick(() => this.createTodoUnderNote(note)));
     menu.addItem(i => i.setTitle('转为任务卡片').setIcon('file-plus-2').onClick(() => this.convertMapNote(note)));
     menu.addSeparator();
     menu.addItem(i => i.setTitle('删除节点').setIcon('trash-2').onClick(() => this.deleteMapNote(note).catch(report)));

@@ -584,21 +584,34 @@ class TodoData {
   // 导图里的文字节点（不是任务卡）：存在 待办/导图节点.json。读失败返回 null，界面据此拒绝写入，避免覆盖。
   get notesPath() { return NOTES_PATH; }
   async loadNotes() {
+    if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+    const ver = (this._notesVersion = (this._notesVersion || 0) + 1);
     const adapter = this.app.vault.adapter;
-    this.mapMeta = cleanMapMeta({});
-    this.mapHasCollapsed = false;
-    this.mapHasDoneRetention = false;
-    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) return [];
+    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) {
+      if (ver === this._notesVersion) {
+        this.mapMeta = cleanMapMeta({});
+        this.mapHasCollapsed = false;
+        this.mapHasDoneRetention = false;
+        this._lastNotes = [];
+      }
+      return [];
+    }
     try {
       const data = JSON.parse(await adapter.read(NOTES_PATH));
       const nodes = Array.isArray(data) ? data : data?.nodes;
       if (!Array.isArray(nodes)) return null;
+      const cleanNodes = nodes
+        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
+        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
+      if (ver !== this._notesVersion) {
+        if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+        return this._lastNotes ? this._lastNotes.map(n => ({ ...n, parent: { ...n.parent } })) : cleanNodes;
+      }
       this.mapHasCollapsed = !Array.isArray(data) && Array.isArray(data?.collapsed);
       this.mapHasDoneRetention = !Array.isArray(data) && Boolean(data?.doneRetention && typeof data.doneRetention === 'object' && !Array.isArray(data.doneRetention));
       this.mapMeta = cleanMapMeta(Array.isArray(data) ? {} : data);
-      return nodes
-        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
-        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
+      this._lastNotes = cleanNodes.map(n => ({ ...n, parent: { ...n.parent } }));
+      return cleanNodes;
     } catch (error) { console.error('[dr-shi-life] 导图节点读取失败', error); return null; }
   }
   async saveNotes(nodes) {
@@ -609,10 +622,17 @@ class TodoData {
     });
     const meta = cleanMapMeta(this.mapMeta || {});
     this.mapMeta = meta;
+    this._notesVersion = (this._notesVersion || 0) + 1;
+    this._lastNotes = clean.map(n => ({ ...n, parent: { ...n.parent } }));
     const body = JSON.stringify({ about: '待办看板思维导图里的文字节点（不是任务卡）。parent.kind: domain | category | task | note；同一父节点下按数组顺序排列；done: true 表示该文字节点已勾选完成（导图里显示删除线）。placements：任务卡路径 → 挂在哪个文字节点（节点 id）、领域（domain:<id>）或父任务卡（task:<路径>）下，只影响导图显示，不移动文件。order：导图里兄弟节点的手动顺序。removedCategories / removedDomains：导图里已删除的分类和领域（只影响显示，文件夹待 Agent 整理）；里面没挂到别处的卡片显示在「待安置」（placements 值 domain:inbox）。aliases：root / domain:<id> / category:<路径> 的显示名。labels：四象限的颜色标签，卡片 frontmatter 的 label 写标签 id。domains：自定义领域，prefixes 是归入它的分类路径前缀；proposed=true 表示还只是提议，等 Agent 按 Agent/任务包/待办整理.md 落实。categoryDomains：分类 → 导图里拖到的领域 id，文件夹还没搬，同样等 Agent 落实。collapsed：思维导图折叠状态（跨设备同步）。doneRetention：已完成进度保留规则与汇报重置点（跨设备同步）。', nodes: clean, placements: meta.placements, aliases: meta.aliases, labels: meta.labels, domains: meta.domains, categoryDomains: meta.categoryDomains, order: meta.order, removedCategories: meta.removedCategories, removedDomains: meta.removedDomains, collapsed: meta.collapsed, doneRetention: meta.doneRetention }, null, 1) + '\n';
-    await this.app.vault.adapter.write(NOTES_PATH, body);
-    this.mapHasCollapsed = true;
-    this.mapHasDoneRetention = true;
+    const prev = this._notesWriteQueue || Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      await this.app.vault.adapter.write(NOTES_PATH, body);
+      this.mapHasCollapsed = true;
+      this.mapHasDoneRetention = true;
+    });
+    this._notesWriteQueue = next;
+    await next;
   }
 
   // 改标题：同时改 H1 和文件名（同目录不重名），产出目录不动。BluxOb 卡片按原库目录规范只改 H1，不重命名文件以保 Deck 绑定。返回新路径。

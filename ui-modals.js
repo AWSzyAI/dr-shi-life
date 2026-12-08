@@ -825,17 +825,23 @@ class TodoCreateModal extends Modal {
       e.preventDefault();
       if (submit.disabled) return;
       submit.disabled = true; err.textContent = '';
+      this.view.todoMutating = true;
+      clearTimeout(this.view.refreshTimer);
       try {
         const payload = {title: title.value, category: cat.value, summary: summary.value, due: due.value, detail: detail.value};
         if (win.value.trim()) payload.window = win.value.trim();
         const file = await this.view.plugin.todos.create(payload);
+        this.view.plugin.todos.invalidate?.(file?.path);
         new Notice('已建卡：' + cat.value);
-        await this.preset.onCreated?.(file);
+        await this.preset.onCreated?.(file, cat.value);
         this.close();
         await this.view.refresh(['todos']);
       } catch (x) {
         submit.disabled = false;
         err.textContent = x.message;
+      } finally {
+        this.view.todoMutating = false;
+        this.view.pendingRefresh = false;
       }
     });
     setTimeout(() => title.focus(), 30);

@@ -1563,3 +1563,146 @@ test('scoped todo board decouples mindmap placement from file path and category'
  assert.equal(cats.includes('我是这个领域的专家/阅读与学习'), false, 'cross-path mounted card does not create a foreign category branch');
  assert.equal(cats.includes('PhD-开题与选题'), false, 'task-mounted cross-path card does not create a foreign category branch');
 });
+
+test('converting a child text note under a custom Blux note writes placement, preserves order/children, and stays visible even when Blux is in removedCategories', async () => {
+ const existingChildTask = todo({
+  path: '待办/Blux/旧子任务.md',
+  title: '旧子任务',
+  status: 'todo',
+  category: 'Blux',
+  domain: 'blux'
+ });
+ const entries = [existingChildTask];
+ const s = setup(entries, {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.scopedDomainObj = scope => scope === 'blux' ? {id: 'blux', name: 'Blux', prefixes: ['Blux']} : null;
+ s.view.isScopedTodo = (scope, t) => s.view.matchesTodoScope(scope, t);
+ s.view.scopedCategoryLabel = (_scope, cat) => cat === 'Blux' ? 'Blux 通用' : cat;
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.plugin.todos.create = async payload => {
+  const newPath = `待办/${payload.category}/${payload.title}.md`;
+  entries.push(todo({path: newPath, title: payload.title, category: payload.category, domain: service.domainOf(payload.category)}));
+  return {path: newPath, basename: payload.title, extension: 'md'};
+ };
+ s.view.refresh = async () => { s.view.refreshed++; s.view.render(); };
+ s.view.todoNotes = [
+  {id: 'nmxeugnebh75j', text: '周会', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nChild', text: '12-09周会汇报', parent: {kind: 'note', key: 'nmxeugnebh75j'}},
+  {id: 'nGrand', text: '准备 PPT', parent: {kind: 'note', key: 'nChild'}},
+  {id: 'nPeer', text: '会后纪要', parent: {kind: 'note', key: 'nmxeugnebh75j'}}
+ ];
+ s.plugin.todos.mapMeta = {
+  placements: {[existingChildTask.path]: 'nChild'},
+  aliases: {}, labels: [], domains: [], categoryDomains: {},
+  order: {
+   'domain:blux': ['note:nmxeugnebh75j'],
+   'note:nmxeugnebh75j': ['note:nChild', 'note:nPeer'],
+   'note:nChild': ['note:nGrand', 'task:' + existingChildTask.path]
+  },
+  removedCategories: ['Blux'],
+  removedDomains: []
+ };
+ s.view.render();
+
+ const childNote = s.view.todoNotes.find(n => n.id === 'nChild');
+ s.view.convertMapNote(childNote);
+ const modal = s.opened.at(-1);
+ await modal.ready;
+ const titleInput = field(modal.contentEl, '标题');
+ const catSelect = field(modal.contentEl, '分类');
+ assert.equal(catSelect.value, 'Blux');
+ titleInput.value = '2026-12-09 Blux周会汇报';
+ await modal.contentEl.querySelector('form').fire('submit');
+
+ const expectedPath = '待办/Blux/2026-12-09 Blux周会汇报.md';
+ assert.equal(s.plugin.todos.mapMeta.placements[expectedPath], 'nmxeugnebh75j', 'converted note inherits parent note placement');
+ assert.equal(s.plugin.todos.mapMeta.placements[existingChildTask.path], 'task:' + expectedPath, 'child task placed under converted note migrates to task:<newPath>');
+ assert.deepEqual(s.plugin.todos.mapMeta.order['note:nmxeugnebh75j'], ['task:' + expectedPath, 'note:nPeer'], 'sibling order replaces old note key with new task key');
+ assert.deepEqual(s.plugin.todos.mapMeta.order['task:' + expectedPath], ['note:nGrand', 'task:' + existingChildTask.path], 'child order migrates to new task key');
+ assert.equal(s.view.todoNotes.some(n => n.id === 'nChild'), false);
+ assert.deepEqual({...s.view.todoNotes.find(n => n.id === 'nGrand').parent}, {kind: 'task', key: expectedPath});
+
+ // Card must render right under 「周会」 on Blux scoped board even though Blux is in removedCategories.
+ const weeklyWrap = s.root.querySelectorAll('.jv-scoped-note').find(n => n.dataset.noteId === 'nmxeugnebh75j');
+ assert.ok(weeklyWrap, '周会 branch renders on Blux board');
+ const cardInWeekly = weeklyWrap.querySelectorAll('.jv-card').find(c => c.dataset.todoPath === expectedPath);
+ assert.ok(cardInWeekly, 'converted card renders under 周会 and does not disappear');
+ assert.ok(cardInWeekly.querySelectorAll('.jv-card').some(c => c.dataset.todoPath === existingChildTask.path), 'migrated child task renders under converted card');
+
+ // All board must also still render Blux domain and the card under 周会 even when Blux is the only Blux category and is removed.
+ s.view.route = 'todo';
+ s.root.empty();
+ s.view.todo(s.root);
+ const bluxDomain = s.root.querySelectorAll('.jv-mind-domain').find(d => d.dataset.domain === 'blux');
+ assert.ok(bluxDomain, 'All board keeps built-in Blux domain visible when it has custom notes');
+ assert.ok(bluxDomain.querySelectorAll('.jv-card').some(c => c.dataset.todoPath === expectedPath), 'converted card is visible under Blux -> 周会 on All board');
+});
+
+test('converting domain-level and task-child notes preserves placements and order, and creating cards from note menu or scoped header stays visible', async () => {
+ const parentCard = todo({path: '待办/Blux/美签面签.md', title: '美签面签', category: 'Blux', domain: 'blux'});
+ const foreignCard = todo({path: '待办/我是这个领域的专家/阅读与学习/虚拟鼠.md', title: '虚拟鼠', category: '我是这个领域的专家/阅读与学习', domain: 'research'});
+ const entries = [foreignCard, parentCard];
+ const s = setup(entries, {canvas: true});
+ s.view.route = 'todo-blux';
+ s.view.scopedDomainObj = scope => scope === 'blux' ? {id: 'blux', name: 'Blux', prefixes: ['Blux']} : null;
+ s.view.isScopedTodo = (scope, t) => s.view.matchesTodoScope(scope, t);
+ s.view.scopedCategoryLabel = (_scope, cat) => cat === 'Blux' ? 'Blux 通用' : cat;
+ s.view.render = function () { s.root.empty(); this.todoScopedBoard(s.root, 'blux'); };
+ s.plugin.todos.create = async payload => {
+  const newPath = `待办/${payload.category}/${payload.title}.md`;
+  entries.push(todo({path: newPath, title: payload.title, category: payload.category, domain: service.domainOf(payload.category)}));
+  return {path: newPath, basename: payload.title, extension: 'md'};
+ };
+ s.view.refresh = async () => { s.view.refreshed++; s.view.render(); };
+ s.view.todoNotes = [
+  {id: 'nWeekly', text: '周会', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nTopConvert', text: '独立事项', parent: {kind: 'domain', key: 'blux'}},
+  {id: 'nUnderTask', text: '准备材料', parent: {kind: 'task', key: parentCard.path}}
+ ];
+ s.plugin.todos.mapMeta = {
+  placements: {[parentCard.path]: 'nWeekly', [foreignCard.path]: 'nWeekly'},
+  aliases: {}, labels: [], domains: [], categoryDomains: {},
+  order: {
+   'domain:blux': ['note:nWeekly', 'note:nTopConvert'],
+   'domain:blux:left': ['note:nTopConvert']
+  },
+  removedCategories: ['Blux'],
+  removedDomains: []
+ };
+ s.view.todoCollapsed = new Set(['note:nWeekly']);
+ s.view.render();
+
+ // 1. Right-click note -> 新建子卡片 places card directly under 周会 and expands 周会.
+ s.view.mapNoteMenu(s.view.todoNotes.find(n => n.id === 'nWeekly'), {clientX: 10, clientY: 10});
+ const newChildItem = s.menus.at(-1).items.find(i => i.title === '新建子卡片');
+ assert.ok(newChildItem, 'note context menu offers 新建子卡片');
+ newChildItem.cb();
+ const m1 = s.opened.at(-1); await m1.ready;
+ field(m1.contentEl, '标题').value = '直接子卡片';
+ await m1.contentEl.querySelector('form').fire('submit');
+ assert.equal(s.plugin.todos.mapMeta.placements['待办/Blux/直接子卡片.md'], 'nWeekly');
+ assert.equal(s.view.todoCollapsed.has('note:nWeekly'), false, 'creating child card expands collapsed parent note');
+
+ // 2. Converting domain-level note inherits domain:blux placement and preserves :left pin.
+ s.view.convertMapNote(s.view.todoNotes.find(n => n.id === 'nTopConvert'));
+ const m2 = s.opened.at(-1); await m2.ready;
+ await m2.contentEl.querySelector('form').fire('submit');
+ assert.equal(s.plugin.todos.mapMeta.placements['待办/Blux/独立事项.md'], 'domain:blux');
+ assert.deepEqual(s.plugin.todos.mapMeta.order['domain:blux:left'], ['task:待办/Blux/独立事项.md']);
+
+ // 3. Converting task-child note inherits task:<parentPath> placement.
+ s.view.convertMapNote(s.view.todoNotes.find(n => n.id === 'nUnderTask'));
+ const m3 = s.opened.at(-1); await m3.ready;
+ await m3.contentEl.querySelector('form').fire('submit');
+ assert.equal(s.plugin.todos.mapMeta.placements['待办/Blux/准备材料.md'], 'task:' + parentCard.path);
+
+ // 4. Top-bar 新建待办 on Blux board keeps default category Blux (ignoring cross-mounted foreignCard) and mounts under domain:blux when Blux is in removedCategories.
+ const addBtn = button(s.root, '新建待办');
+ await addBtn.fire('click');
+ const m4 = s.opened.at(-1); await m4.ready;
+ assert.equal(field(m4.contentEl, '分类').value, 'Blux');
+ field(m4.contentEl, '标题').value = '顶栏新建卡';
+ await m4.contentEl.querySelector('form').fire('submit');
+ assert.equal(s.plugin.todos.mapMeta.placements['待办/Blux/顶栏新建卡.md'], 'domain:blux');
+ assert.ok(s.root.querySelectorAll('.jv-card').some(c => c.dataset.todoPath === '待办/Blux/顶栏新建卡.md'), 'header-created card in removed Blux category stays visible on Blux board');
+});
