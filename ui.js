@@ -642,6 +642,7 @@ class LifeView extends ItemView {
   }
 
   applyNavigationState({ route = 'home', previewPath = null, previousRoute = null, dayDate = null } = {}) {
+    this.pendingHideKeys?.clear?.();
     if (route === 'home') this.homeQuoteIndex = null;
     this.route = route;
     this.query = '';
@@ -1403,6 +1404,7 @@ module.exports = class DrShiLife extends Plugin {
     this.addCommand({ id: 'collect', name: '信息收集：保存文章与网页', callback: () => this.activate('collect') });
     this.addCommand({ id: 'maxim', name: '箴言：记下一句话', callback: () => this.activate('maxim') });
     this.addCommand({ id: 'organize-images', name: '整理图片到相册文件夹', callback: () => this.organizeImages(true).catch(report) });
+    this.addCommand({ id: 'restore-snapshot', name: '从快照恢复导图节点', callback: () => new SnapshotRestoreModal(this, 'todo-map').open() });
     this.addCommand({ id: 'album', name: '打开相册与图片附件', callback: () => this.activate('album') });
     this.addCommand({ id: 'reading', name: '打开读书日记', callback: () => this.activate('reading') });
     for (const kind of ['journal', 'phd', 'love']) this.addCommand({ id: kind, name: '打开' + JOURNALS[kind].title, callback: () => this.activate(kind) });
@@ -1451,7 +1453,20 @@ module.exports = class DrShiLife extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       this.queueJournalIntegration();
       this.queueImageOrganization();
+      this.checkConflictCopies().catch(() => {});
       if (this.settings.openOnStartup) this.activate().catch(report);
+    });
+  }
+
+  async checkConflictCopies() {
+    const safety = typeof __safety !== 'undefined' ? __safety : null;
+    if (!safety?.warnConflictCopies) return [];
+    this._warnedConflicts = this._warnedConflicts || new Set();
+    const pluginDir = this.manifest?.dir || (this.app.vault.configDir + '/plugins/dr-shi-life');
+    return safety.warnConflictCopies(this.app, {
+      pluginDir,
+      notify: (m, t) => new Notice(m, t),
+      seenSet: this._warnedConflicts
     });
   }
 
@@ -1683,7 +1698,18 @@ module.exports = class DrShiLife extends Plugin {
 
   saveState() {
     clearTimeout(this.draftTimer);
-    this.saveQueue = (this.saveQueue || Promise.resolve()).catch(() => {}).then(() => this.saveData(this.settings));
+    this.saveQueue = (this.saveQueue || Promise.resolve()).catch(() => {}).then(async () => {
+      const safety = typeof __safety !== 'undefined' ? __safety : null;
+      if (safety?.safeSavePluginData) {
+        return safety.safeSavePluginData({
+          plugin: this,
+          data: this.settings,
+          notify: (m, t) => new Notice(m, t),
+          rawSave: d => this.saveData(d)
+        });
+      }
+      return this.saveData(this.settings);
+    });
     return this.saveQueue;
   }
 

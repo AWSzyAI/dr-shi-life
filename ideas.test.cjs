@@ -125,6 +125,7 @@ test('IdeaData loads knowledge tree, cards and map metadata, and surfaces corrup
 test('IdeaData createIdea and updateIdea preserve suggested_priority and card markdown body', async () => {
   const app = makeApp({
     [IDEA_NODES_PATH]: SAMPLE_NODES,
+    [IDEA_MAP_PATH]: JSON.stringify({ nodes: [], order: {}, colors: {} }),
     [`${IDEA_CARDS_DIR}/ID-2026-001.md`]: SAMPLE_CARD
   });
   const data = new IdeaData(app);
@@ -167,6 +168,7 @@ test('IdeaData createIdea and updateIdea preserve suggested_priority and card ma
 test('IdeaData branch operations add, rename, and delete with safe reparenting', async () => {
   const app = makeApp({
     [IDEA_NODES_PATH]: SAMPLE_NODES,
+    [IDEA_MAP_PATH]: JSON.stringify({ nodes: [], order: {}, colors: {} }),
     [`${IDEA_CARDS_DIR}/ID-2026-001.md`]: SAMPLE_CARD
   });
   const data = new IdeaData(app);
@@ -211,7 +213,10 @@ test('IdeaData saveMapMeta persists notes, order and valid hex colors', async ()
 });
 
 test('IdeaData saveMapMeta persists collapsed keys in 导图节点.json across devices', async () => {
-  const app = makeApp({ [IDEA_NODES_PATH]: SAMPLE_NODES });
+  const app = makeApp({
+    [IDEA_NODES_PATH]: SAMPLE_NODES,
+    [IDEA_MAP_PATH]: JSON.stringify({ nodes: [], order: {}, colors: {} })
+  });
   const dev1 = new IdeaData(app);
   const before = await dev1.load();
   assert.equal(dev1.hasCollapsed, false);

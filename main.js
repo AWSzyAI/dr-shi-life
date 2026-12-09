@@ -1,4 +1,704 @@
 'use strict';
+const __safety = (() => { const module = {exports:{}};
+'use strict';
+
+let _fs = null;
+let _path = null;
+let _os = null;
+try {
+  if (typeof require === 'function') {
+    _fs = require('fs');
+    _path = require('path');
+    _os = require('os');
+  }
+} catch (_) {
+  _fs = null;
+  _path = null;
+  _os = null;
+}
+
+const MAX_SNAPSHOTS = 200;
+const NODE_DROP_MIN_RATIO = 0.5;
+const DATA_DROP_MIN_RATIO = 0.4;
+const DATA_MIN_GUARD_BYTES = 512;
+
+function countTodoNodes(parsed) {
+  if (Array.isArray(parsed)) return parsed.length;
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) return parsed.nodes.length;
+  return -1;
+}
+
+function countResourceNodes(parsed) {
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) return parsed.nodes.length;
+  return -1;
+}
+
+function countIdeaMapNodes(parsed) {
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) return parsed.nodes.length;
+  return -1;
+}
+
+function countIdeaKnowledgeNodes(parsed) {
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) return parsed.nodes.length;
+  return -1;
+}
+
+function countKGraphNodes(parsed) {
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes)) return parsed.nodes.length;
+  return -1;
+}
+
+function byteLength(str) {
+  const s = String(str ?? '');
+  if (typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function') {
+    return Buffer.byteLength(s, 'utf8');
+  }
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
+  return s.length;
+}
+
+const STORE_CONFIGS = {
+  'todo-map': {
+    id: 'todo-map',
+    label: '待办导图节点',
+    vaultPath: '待办/导图节点.json',
+    extDir: 'todo-map',
+    kind: 'nodes',
+    countFn: countTodoNodes
+  },
+  'resource-map': {
+    id: 'resource-map',
+    label: '资源导图',
+    vaultPath: '4-Resources/手册/资源导图.json',
+    extDir: 'resource-map',
+    kind: 'nodes',
+    countFn: countResourceNodes
+  },
+  'idea-map': {
+    id: 'idea-map',
+    label: '选题导图节点',
+    vaultPath: 'Agent/3-协作/想法库/导图节点.json',
+    extDir: 'idea-map',
+    kind: 'nodes',
+    countFn: countIdeaMapNodes
+  },
+  'idea-nodes': {
+    id: 'idea-nodes',
+    label: '选题知识节点',
+    vaultPath: 'Agent/3-协作/想法库/知识节点.json',
+    extDir: 'idea-graph',
+    kind: 'nodes',
+    countFn: countIdeaKnowledgeNodes
+  },
+  kgraph: {
+    id: 'kgraph',
+    label: '知识图谱',
+    vaultPath: '知识库/图谱/graph.json',
+    extDir: 'kgraph',
+    kind: 'nodes',
+    countFn: countKGraphNodes
+  },
+  'plugin-data': {
+    id: 'plugin-data',
+    label: '插件配置 (data.json)',
+    vaultPath: null,
+    extDir: 'plugin-data',
+    kind: 'bytes',
+    countFn: null
+  }
+};
+
+function getSnapshotRoot(opts = {}) {
+  if (opts && Object.prototype.hasOwnProperty.call(opts, 'snapshotDir')) return opts.snapshotDir;
+  if (typeof globalThis !== 'undefined' && Object.prototype.hasOwnProperty.call(globalThis, '__drShiSafetySnapshotDir')) {
+    return globalThis.__drShiSafetySnapshotDir;
+  }
+  if (!_fs || !_path || !_os) return null;
+  try {
+    if (typeof process !== 'undefined' && process.platform === 'win32') {
+      const base = process.env.LOCALAPPDATA || _path.join(_os.homedir(), 'AppData', 'Local');
+      return _path.join(base, 'DrShiBackups', 'dr-shi-life');
+    }
+    return _path.join(_os.homedir(), 'DrShiBackups', 'dr-shi-life');
+  } catch (_) {
+    return null;
+  }
+}
+
+function getExternalBackupRoot(opts = {}) {
+  if (opts && Object.prototype.hasOwnProperty.call(opts, 'externalDir')) return opts.externalDir;
+  if (typeof globalThis !== 'undefined' && Object.prototype.hasOwnProperty.call(globalThis, '__drShiSafetyExternalDir')) {
+    return globalThis.__drShiSafetyExternalDir;
+  }
+  if (!_fs || !_path || !_os) return null;
+  try {
+    return _path.join(_os.homedir(), 'DrShiBackups');
+  } catch (_) {
+    return null;
+  }
+}
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+function pad3(n) { return String(n).padStart(3, '0'); }
+
+function formatStamp(date = new Date()) {
+  return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}-${pad3(date.getMilliseconds())}`;
+}
+
+function parseStampFromName(filename, fallbackMs = 0) {
+  const m = String(filename || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(\d{3}))?/);
+  if (!m) {
+    const dt = new Date(fallbackMs || 0);
+    if (!Number.isFinite(dt.getTime()) || fallbackMs <= 0) return { ms: 0, display: filename || '' };
+    return {
+      ms: dt.getTime(),
+      display: `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`
+    };
+  }
+  const [, y, mo, d, h, mi, s, msStr] = m;
+  const dt = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s), Number(msStr || 0));
+  return {
+    ms: dt.getTime(),
+    display: `${y}-${mo}-${d} ${h}:${mi}:${s}`
+  };
+}
+
+function emitNotice(notify, message, timeout = 8000) {
+  if (typeof notify === 'function') {
+    try { notify(message, timeout); } catch (_) {}
+    return;
+  }
+  if (typeof globalThis !== 'undefined' && typeof globalThis.Notice === 'function') {
+    try { new globalThis.Notice(message, timeout); } catch (_) {}
+  }
+}
+
+function writeSnapshot(storeId, rawText, opts = {}) {
+  const root = getSnapshotRoot(opts);
+  if (!root || !_fs || !_path || typeof rawText !== 'string' || !rawText.length) return null;
+  const maxKeep = Math.max(1, Number(opts.maxKeep) || MAX_SNAPSHOTS);
+  try {
+    const dir = _path.join(root, storeId);
+    _fs.mkdirSync(dir, { recursive: true });
+    const existing = _fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    if (existing.length) {
+      const latestPath = _path.join(dir, existing[existing.length - 1]);
+      try {
+        if (_fs.readFileSync(latestPath, 'utf8') === rawText) return latestPath;
+      } catch (_) {}
+    }
+    let stamp = formatStamp(opts.now instanceof Date ? opts.now : new Date());
+    let dest = _path.join(dir, `${stamp}.json`);
+    let suffix = 1;
+    while (_fs.existsSync(dest)) {
+      dest = _path.join(dir, `${stamp}-${suffix++}.json`);
+    }
+    const tmp = dest + '.tmp';
+    _fs.writeFileSync(tmp, rawText, 'utf8');
+    _fs.renameSync(tmp, dest);
+
+    const after = _fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
+    if (after.length > maxKeep) {
+      for (const old of after.slice(0, after.length - maxKeep)) {
+        try { _fs.unlinkSync(_path.join(dir, old)); } catch (_) {}
+      }
+    }
+    return dest;
+  } catch (err) {
+    console.error('[dr-shi-life] 快照保存失败', storeId, err);
+    return null;
+  }
+}
+
+function resolveFullVaultPath(app, vaultPath) {
+  if (!_fs || !_path || !vaultPath) return null;
+  const adapter = app?.vault?.adapter;
+  const base = typeof adapter?.basePath === 'string' && adapter.basePath ? adapter.basePath : null;
+  if (!base) return null;
+  const parts = String(vaultPath).replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.some(p => p === '..')) return null;
+  return _path.join(base, ...parts);
+}
+
+function fsAtomicWrite(fullPath, payload) {
+  _fs.mkdirSync(_path.dirname(fullPath), { recursive: true });
+  const tmpPath = `${fullPath}.tmp.${Date.now()}.${Math.random().toString(16).slice(2, 6)}`;
+  try {
+    _fs.writeFileSync(tmpPath, payload, 'utf8');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        _fs.renameSync(tmpPath, fullPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) break;
+      }
+    }
+    if (lastErr) throw lastErr;
+  } catch (err) {
+    try { if (_fs.existsSync(tmpPath)) _fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
+}
+
+async function readVaultText(app, vaultPath) {
+  const fullPath = resolveFullVaultPath(app, vaultPath);
+  if (fullPath) {
+    if (!_fs.existsSync(fullPath)) return { exists: false, raw: null };
+    return { exists: true, raw: _fs.readFileSync(fullPath, 'utf8') };
+  }
+  const adapter = app?.vault?.adapter;
+  if (adapter?.exists && adapter?.read) {
+    const exists = await adapter.exists(vaultPath);
+    if (!exists) return { exists: false, raw: null };
+    return { exists: true, raw: await adapter.read(vaultPath) };
+  }
+  const file = app?.vault?.getAbstractFileByPath?.(vaultPath);
+  if (file && 'extension' in file && typeof app?.vault?.read === 'function') {
+    return { exists: true, raw: await app.vault.read(file) };
+  }
+  return { exists: false, raw: null };
+}
+
+async function ensureParentFolder(app, vaultPath) {
+  const dir = String(vaultPath || '').split('/').slice(0, -1).join('/');
+  if (!dir || !app?.vault?.createFolder) return;
+  let cur = '';
+  for (const seg of dir.split('/').filter(Boolean)) {
+    cur += (cur ? '/' : '') + seg;
+    if (!app.vault.getAbstractFileByPath?.(cur)) {
+      try { await app.vault.createFolder(cur); }
+      catch (err) { if (!app.vault.getAbstractFileByPath?.(cur)) throw err; }
+    }
+  }
+}
+
+async function writeVaultAtomic(app, vaultPath, payload) {
+  const fullPath = resolveFullVaultPath(app, vaultPath);
+  if (fullPath) {
+    fsAtomicWrite(fullPath, payload);
+    return;
+  }
+  const adapter = app?.vault?.adapter;
+  if (adapter?.write) {
+    if (typeof adapter.rename === 'function') {
+      const tmpVaultPath = `${vaultPath}.tmp.${Date.now()}.${Math.random().toString(16).slice(2, 6)}`;
+      try {
+        await adapter.write(tmpVaultPath, payload);
+        try {
+          await adapter.rename(tmpVaultPath, vaultPath);
+          return;
+        } catch (_) {
+          // Some adapters refuse rename over an existing path; fall back to direct write + cleanup.
+          await adapter.write(vaultPath, payload);
+          try { await adapter.remove?.(tmpVaultPath); } catch (_) {}
+          return;
+        }
+      } catch (err) {
+        try { await adapter.remove?.(tmpVaultPath); } catch (_) {}
+        throw err;
+      }
+    }
+    await adapter.write(vaultPath, payload);
+    return;
+  }
+  const vault = app?.vault;
+  const existing = vault?.getAbstractFileByPath?.(vaultPath);
+  if (existing && 'extension' in existing && typeof vault.modify === 'function') {
+    await vault.modify(existing, payload);
+    return;
+  }
+  await ensureParentFolder(app, vaultPath);
+  if (typeof vault?.create === 'function') {
+    await vault.create(vaultPath, payload);
+    return;
+  }
+  throw new Error('无法写入文件：缺少可用的写入适配器。');
+}
+
+function makeSafetyError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+async function safeWriteJson({
+  app,
+  storeId,
+  vaultPath,
+  payload,
+  countFn,
+  force = false,
+  minRatio = NODE_DROP_MIN_RATIO,
+  notify,
+  snapshotDir
+}) {
+  const cfg = STORE_CONFIGS[storeId] || { label: storeId, countFn };
+  const counter = countFn || cfg.countFn;
+  const label = cfg.label || storeId;
+
+  let nextParsed;
+  try {
+    nextParsed = JSON.parse(payload);
+  } catch (err) {
+    throw makeSafetyError('SAFETY_INVALID_PAYLOAD', `【写保护拦截】${label} 序列化结果不是合法 JSON：${err.message}`);
+  }
+  const nextCount = typeof counter === 'function' ? counter(nextParsed) : 0;
+  if (nextCount < 0) {
+    throw makeSafetyError('SAFETY_INVALID_PAYLOAD', `【写保护拦截】${label} 节点结构无效，已拒绝保存。`);
+  }
+
+  let prev = { exists: false, raw: null };
+  let prevReadErr = null;
+  try {
+    prev = await readVaultText(app, vaultPath);
+  } catch (err) {
+    prevReadErr = err;
+  }
+
+  let prevCount = 0;
+  if (prevReadErr && !force) {
+    const msg = `【写保护拦截】读取磁盘上的 ${label} 失败（${prevReadErr.message}），已拒绝覆盖写入。`;
+    emitNotice(notify, msg);
+    throw makeSafetyError('SAFETY_DISK_UNREADABLE', msg);
+  }
+
+  if (prev.exists) {
+    let prevParsed = null;
+    try {
+      prevParsed = JSON.parse(prev.raw);
+    } catch (err) {
+      if (!force) {
+        const msg = `【写保护拦截】磁盘上的 ${label} 当前无法解析（可能正在同步或损坏），已拒绝覆盖写入。`;
+        emitNotice(notify, msg);
+        throw makeSafetyError('SAFETY_DISK_CORRUPT', msg);
+      }
+    }
+    if (prevParsed !== null && typeof counter === 'function') {
+      prevCount = counter(prevParsed);
+      if (prevCount < 0 && !force) {
+        const msg = `【写保护拦截】磁盘上的 ${label} 结构异常，已拒绝覆盖写入。`;
+        emitNotice(notify, msg);
+        throw makeSafetyError('SAFETY_DISK_CORRUPT', msg);
+      }
+    }
+  }
+
+  if (!force && prev.exists && prevCount > 0) {
+    if (nextCount === 0 || nextCount < prevCount * minRatio) {
+      const msg = `【写保护拦截】${label} 节点数将从 ${prevCount} 骤降至 ${nextCount}（低于 ${Math.round(minRatio * 100)}% 或归零），已拒绝写入。`;
+      emitNotice(notify, msg);
+      throw makeSafetyError('SAFETY_GATE_REJECTED', msg);
+    }
+  }
+
+  const snapOpts = snapshotDir !== undefined ? { snapshotDir } : {};
+  const canAutoSnapshot = snapshotDir !== undefined || Boolean(resolveFullVaultPath(app, vaultPath));
+  let snapshotPath = null;
+  if (canAutoSnapshot && prev.exists && typeof prev.raw === 'string' && prev.raw.length > 0) {
+    snapshotPath = writeSnapshot(storeId, prev.raw, snapOpts);
+  }
+
+  await writeVaultAtomic(app, vaultPath, payload);
+
+  // Read-back verification
+  let verifyOk = false;
+  let verifyCount = -1;
+  try {
+    const after = await readVaultText(app, vaultPath);
+    if (after.exists && typeof after.raw === 'string') {
+      const afterParsed = JSON.parse(after.raw);
+      verifyCount = typeof counter === 'function' ? counter(afterParsed) : nextCount;
+      verifyOk = verifyCount === nextCount;
+    }
+  } catch (_) {
+    verifyOk = false;
+  }
+
+  if (!verifyOk) {
+    if (prev.exists && typeof prev.raw === 'string') {
+      try { await writeVaultAtomic(app, vaultPath, prev.raw); } catch (_) {}
+    }
+    const msg = `【回读校验失败】${label} 写入后校验不一致（期望 ${nextCount} 节点，读回 ${verifyCount}），已还原旧内容。`;
+    emitNotice(notify, msg);
+    throw makeSafetyError('SAFETY_VERIFY_FAILED', msg);
+  }
+
+  return { prevCount, nextCount, snapshotPath };
+}
+
+async function safeSavePluginData({
+  plugin,
+  data,
+  force = false,
+  minRatio = DATA_DROP_MIN_RATIO,
+  notify,
+  snapshotDir,
+  rawSave
+}) {
+  const app = plugin?.app;
+  const pluginDir = plugin?.manifest?.dir || ((app?.vault?.configDir || '.obsidian') + '/plugins/dr-shi-life');
+  const dataPath = `${pluginDir}/data.json`;
+  const payload = JSON.stringify(data ?? {}, null, 2);
+  const nextBytes = byteLength(payload);
+
+  let prev = { exists: false, raw: null };
+  try {
+    prev = await readVaultText(app, dataPath);
+  } catch (_) {
+    prev = { exists: false, raw: null };
+  }
+
+  const prevBytes = prev.exists && typeof prev.raw === 'string' ? byteLength(prev.raw) : 0;
+  if (!force && prev.exists && prevBytes > DATA_MIN_GUARD_BYTES && nextBytes < prevBytes * minRatio) {
+    const msg = `【写保护拦截】插件配置 data.json 体积将从 ${prevBytes} B 骤降至 ${nextBytes} B（低于 ${Math.round(minRatio * 100)}%），已拒绝写入。`;
+    emitNotice(notify, msg);
+    throw makeSafetyError('SAFETY_DATA_GATE_REJECTED', msg);
+  }
+
+  const snapOpts = snapshotDir !== undefined ? { snapshotDir } : {};
+  const canAutoSnapshot = snapshotDir !== undefined || Boolean(resolveFullVaultPath(app, dataPath));
+  let snapshotPath = null;
+  if (canAutoSnapshot && prev.exists && typeof prev.raw === 'string' && prev.raw.length > 0) {
+    snapshotPath = writeSnapshot('plugin-data', prev.raw, snapOpts);
+  }
+
+  const fullPath = resolveFullVaultPath(app, dataPath);
+  if (fullPath) {
+    fsAtomicWrite(fullPath, payload);
+  } else if (typeof rawSave === 'function') {
+    await rawSave(data);
+  } else if (app?.vault?.adapter?.write) {
+    await writeVaultAtomic(app, dataPath, payload);
+  } else {
+    throw new Error('无法保存插件配置：缺少 saveData。');
+  }
+
+  // Read-back verification when file path is readable
+  if (fullPath || app?.vault?.adapter?.exists) {
+    let ok = false;
+    try {
+      const after = await readVaultText(app, dataPath);
+      if (after.exists && typeof after.raw === 'string') {
+        const parsed = JSON.parse(after.raw);
+        ok = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+      }
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      if (prev.exists && typeof prev.raw === 'string') {
+        try { await writeVaultAtomic(app, dataPath, prev.raw); } catch (_) {}
+      }
+      const msg = '【回读校验失败】插件配置 data.json 写入后校验失败，已还原旧内容。';
+      emitNotice(notify, msg);
+      throw makeSafetyError('SAFETY_VERIFY_FAILED', msg);
+    }
+  }
+
+  return { prevBytes, nextBytes, snapshotPath };
+}
+
+const CONFLICT_PATTERNS = [
+  { storeId: 'todo-map', label: '待办导图', dir: '待办', regex: /^导图节点(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i },
+  { storeId: 'resource-map', label: '资源导图', dir: '4-Resources/手册', regex: /^资源导图(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i },
+  { storeId: 'idea-map', label: '选题导图', dir: 'Agent/3-协作/想法库', regex: /^导图节点(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i },
+  { storeId: 'idea-nodes', label: '选题知识节点', dir: 'Agent/3-协作/想法库', regex: /^知识节点(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i },
+  { storeId: 'kgraph', label: '知识图谱', dir: '知识库/图谱', regex: /^graph(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i }
+];
+
+async function listDirFilenames(app, dirPath) {
+  const full = resolveFullVaultPath(app, dirPath);
+  if (full) {
+    try {
+      if (!_fs.existsSync(full)) return [];
+      return _fs.readdirSync(full);
+    } catch (_) {
+      return [];
+    }
+  }
+  const adapter = app?.vault?.adapter;
+  if (typeof adapter?.list === 'function') {
+    try {
+      const res = await adapter.list(dirPath);
+      return (res?.files || []).map(p => String(p).split('/').pop());
+    } catch (_) {
+      return [];
+    }
+  }
+  return [];
+}
+
+async function detectConflictCopies(app, { pluginDir } = {}) {
+  const specs = [...CONFLICT_PATTERNS];
+  const pDir = pluginDir || ((app?.vault?.configDir || '.obsidian') + '/plugins/dr-shi-life');
+  specs.push({
+    storeId: 'plugin-data',
+    label: '插件配置',
+    dir: pDir,
+    regex: /^data(?:\s+\d+|\s*\(\d+\)|\s*[-_]?conflict.*)\.json$/i
+  });
+
+  const dirCache = new Map();
+  const findings = [];
+  for (const spec of specs) {
+    if (!dirCache.has(spec.dir)) dirCache.set(spec.dir, await listDirFilenames(app, spec.dir));
+    const files = (dirCache.get(spec.dir) || []).filter(name => spec.regex.test(name)).sort();
+    if (files.length) {
+      findings.push({
+        storeId: spec.storeId,
+        label: spec.label,
+        dir: spec.dir,
+        files: files.map(name => `${spec.dir}/${name}`),
+        names: files
+      });
+    }
+  }
+  return findings;
+}
+
+async function warnConflictCopies(app, { pluginDir, notify, seenSet } = {}) {
+  const findings = await detectConflictCopies(app, { pluginDir });
+  if (!findings.length) return [];
+  const unseen = [];
+  for (const item of findings) {
+    const key = `${item.storeId}:${item.names.length}:${item.names[item.names.length - 1]}`;
+    if (seenSet?.has?.(key)) continue;
+    seenSet?.add?.(key);
+    unseen.push(item);
+  }
+  if (!unseen.length) return findings;
+  const summary = unseen
+    .map(item => `${item.label}（${item.names.length} 份，如 ${item.names[0]}）`)
+    .join('、');
+  emitNotice(notify, `检测到同步冲突副本：${summary}。请留意 iCloud 同步状态，必要时可用命令「从快照恢复导图节点」。`, 10000);
+  return findings;
+}
+
+function listSnapshots(storeId, opts = {}) {
+  const cfg = STORE_CONFIGS[storeId];
+  if (!cfg || !_fs || !_path) return [];
+  const limit = Math.max(1, Number(opts.limit) || 20);
+  const dirs = [];
+  const snapRoot = getSnapshotRoot(opts);
+  if (snapRoot) dirs.push({ dir: _path.join(snapRoot, storeId), source: '插件快照' });
+  const extRoot = getExternalBackupRoot(opts);
+  if (extRoot && cfg.extDir) dirs.push({ dir: _path.join(extRoot, cfg.extDir), source: '定时备份' });
+
+  const items = [];
+  const seenPaths = new Set();
+  for (const { dir, source } of dirs) {
+    if (!dir || !_fs.existsSync(dir)) continue;
+    let names = [];
+    try { names = _fs.readdirSync(dir).filter(f => f.endsWith('.json')); } catch (_) { continue; }
+    for (const filename of names) {
+      const filePath = _path.join(dir, filename);
+      if (seenPaths.has(filePath)) continue;
+      seenPaths.add(filePath);
+      let stat = null;
+      try { stat = _fs.statSync(filePath); } catch (_) { continue; }
+      const { ms, display } = parseStampFromName(filename, stat.mtimeMs);
+      let count = null;
+      let valid = true;
+      try {
+        const raw = _fs.readFileSync(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (cfg.kind === 'nodes' && typeof cfg.countFn === 'function') {
+          count = cfg.countFn(parsed);
+          if (count < 0) valid = false;
+        } else {
+          count = Math.max(1, Math.round(byteLength(raw) / 1024));
+        }
+      } catch (_) {
+        valid = false;
+      }
+      if (!valid) continue;
+      items.push({
+        storeId,
+        filePath,
+        filename,
+        timestamp: ms,
+        displayTime: display,
+        count,
+        unit: cfg.kind === 'bytes' ? 'KB' : '节点',
+        bytes: stat.size,
+        source
+      });
+    }
+  }
+  items.sort((a, b) => b.timestamp - a.timestamp || b.filename.localeCompare(a.filename));
+  return items.slice(0, limit);
+}
+
+async function restoreSnapshot({ app, plugin, storeId, filePath, notify, snapshotDir }) {
+  const cfg = STORE_CONFIGS[storeId];
+  if (!cfg) throw new Error('未知的数据源：' + storeId);
+  if (!_fs || !filePath || !_fs.existsSync(filePath)) throw new Error('找不到指定的快照文件。');
+  const raw = _fs.readFileSync(filePath, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error('快照文件 JSON 损坏，无法恢复：' + err.message);
+  }
+  if (storeId === 'plugin-data') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('插件配置快照格式无效。');
+    }
+    await safeSavePluginData({
+      plugin,
+      data: parsed,
+      force: true,
+      notify,
+      snapshotDir,
+      rawSave: plugin?._rawSaveData ? d => plugin._rawSaveData(d) : undefined
+    });
+    if (plugin) plugin.settings = Object.assign({}, plugin.settings, parsed);
+    emitNotice(notify, `已从快照恢复 ${cfg.label}，建议重载界面确认。`);
+    return { storeId, count: Math.max(1, Math.round(byteLength(raw) / 1024)), unit: 'KB' };
+  }
+
+  const count = typeof cfg.countFn === 'function' ? cfg.countFn(parsed) : 0;
+  if (count < 0) throw new Error('快照内容结构异常，无法恢复。');
+  await safeWriteJson({
+    app,
+    storeId,
+    vaultPath: cfg.vaultPath,
+    payload: raw,
+    countFn: cfg.countFn,
+    force: true,
+    notify,
+    snapshotDir
+  });
+  emitNotice(notify, `已恢复 ${cfg.label}（${count} 个节点）。`);
+  return { storeId, count, unit: '节点' };
+}
+
+module.exports = {
+  MAX_SNAPSHOTS,
+  NODE_DROP_MIN_RATIO,
+  DATA_DROP_MIN_RATIO,
+  DATA_MIN_GUARD_BYTES,
+  STORE_CONFIGS,
+  countTodoNodes,
+  countResourceNodes,
+  countIdeaMapNodes,
+  countIdeaKnowledgeNodes,
+  countKGraphNodes,
+  getSnapshotRoot,
+  getExternalBackupRoot,
+  writeSnapshot,
+  safeWriteJson,
+  safeSavePluginData,
+  detectConflictCopies,
+  warnConflictCopies,
+  listSnapshots,
+  restoreSnapshot
+};
+
+return module.exports; })();
 const __lifeData = (() => { const module = {exports:{}};
 'use strict';
 
@@ -338,6 +1038,8 @@ module.exports = { LifeData, plainTitle, parseEntry };
 return module.exports; })();
 const __todoData = (() => { const module = {exports:{}};
 'use strict';
+
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
 
 // 待办卡片：每条待办是 待办/<分类>/<标题>.md 一个独立笔记；产出放 Agent/2-Agent生成/<分类>/<标题>/。
 const ROOT = '待办';
@@ -920,38 +1622,76 @@ class TodoData {
     if (!STATUSES.includes(status)) throw new Error('状态无效。');
     return this.processCard(todo.path, raw => setFields(raw, { status, updated: today() }));
   }
-  // 导图里的文字节点（不是任务卡）：存在 待办/导图节点.json。读失败返回 null，界面据此拒绝写入，避免覆盖。
+  // 导图里的文字节点（不是任务卡）：存在 待办/导图节点.json。读不到或解析失败一律返回 null，界面据此拒绝写入，避免覆盖。
   get notesPath() { return NOTES_PATH; }
   async loadNotes() {
+    if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+    const ver = (this._notesVersion = (this._notesVersion || 0) + 1);
     const adapter = this.app.vault.adapter;
-    this.mapMeta = cleanMapMeta({});
-    this.mapHasCollapsed = false;
-    this.mapHasDoneRetention = false;
-    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) return [];
+    if (!adapter?.exists || !(await adapter.exists(NOTES_PATH))) {
+      this.notesLoadError = `找不到 ${NOTES_PATH}（可能正在同步或被移走），已拒绝视为空气数据。`;
+      console.error('[dr-shi-life] 导图节点缺失', NOTES_PATH);
+      return null;
+    }
     try {
       const data = JSON.parse(await adapter.read(NOTES_PATH));
       const nodes = Array.isArray(data) ? data : data?.nodes;
-      if (!Array.isArray(nodes)) return null;
+      if (!Array.isArray(nodes)) {
+        this.notesLoadError = `${NOTES_PATH} 缺少合法的 nodes 数组。`;
+        return null;
+      }
+      const cleanNodes = nodes
+        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
+        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
+      if (ver !== this._notesVersion) {
+        if (this._notesWriteQueue) await this._notesWriteQueue.catch(() => {});
+        return this._lastNotes ? this._lastNotes.map(n => ({ ...n, parent: { ...n.parent } })) : cleanNodes;
+      }
+      this.notesLoadError = null;
       this.mapHasCollapsed = !Array.isArray(data) && Array.isArray(data?.collapsed);
       this.mapHasDoneRetention = !Array.isArray(data) && Boolean(data?.doneRetention && typeof data.doneRetention === 'object' && !Array.isArray(data.doneRetention));
       this.mapMeta = cleanMapMeta(Array.isArray(data) ? {} : data);
-      return nodes
-        .filter(n => n && typeof n.id === 'string' && typeof n.text === 'string' && n.parent && typeof n.parent.kind === 'string' && typeof n.parent.key === 'string')
-        .map(n => ({ id: n.id, text: n.text, parent: n.parent, ...(n.done === true ? { done: true } : {}) }));
-    } catch (error) { console.error('[dr-shi-life] 导图节点读取失败', error); return null; }
+      this._lastNotes = cleanNodes.map(n => ({ ...n, parent: { ...n.parent } }));
+      return cleanNodes;
+    } catch (error) {
+      this.notesLoadError = error?.message || String(error);
+      console.error('[dr-shi-life] 导图节点读取失败', error);
+      return null;
+    }
   }
-  async saveNotes(nodes) {
+  async saveNotes(nodes, opts = {}) {
+    if (!Array.isArray(nodes)) throw new Error('导图节点数据无效，已拒绝保存。');
+    if (this.notesLoadError && !opts.force) {
+      throw new Error(`导图节点上次读取失败（${this.notesLoadError}），已拒绝写入。`);
+    }
     const clean = nodes.map(n => {
       const out = { id: n.id, text: String(n.text).slice(0, 500), parent: { kind: n.parent.kind, key: n.parent.key } };
       if (n.done === true) out.done = true;
       return out;
     });
     const meta = cleanMapMeta(this.mapMeta || {});
-    this.mapMeta = meta;
     const body = JSON.stringify({ about: '待办看板思维导图里的文字节点（不是任务卡）。parent.kind: domain | category | task | note；同一父节点下按数组顺序排列；done: true 表示该文字节点已勾选完成（导图里显示删除线）。placements：任务卡路径 → 挂在哪个文字节点（节点 id）、领域（domain:<id>）或父任务卡（task:<路径>）下，只影响导图显示，不移动文件。order：导图里兄弟节点的手动顺序。removedCategories / removedDomains：导图里已删除的分类和领域（只影响显示，文件夹待 Agent 整理）；里面没挂到别处的卡片显示在「待安置」（placements 值 domain:inbox）。aliases：root / domain:<id> / category:<路径> 的显示名。labels：四象限的颜色标签，卡片 frontmatter 的 label 写标签 id。domains：自定义领域，prefixes 是归入它的分类路径前缀；proposed=true 表示还只是提议，等 Agent 按 Agent/任务包/待办整理.md 落实。categoryDomains：分类 → 导图里拖到的领域 id，文件夹还没搬，同样等 Agent 落实。collapsed：思维导图折叠状态（跨设备同步）。doneRetention：已完成进度保留规则与汇报重置点（跨设备同步）。', nodes: clean, placements: meta.placements, aliases: meta.aliases, labels: meta.labels, domains: meta.domains, categoryDomains: meta.categoryDomains, order: meta.order, removedCategories: meta.removedCategories, removedDomains: meta.removedDomains, collapsed: meta.collapsed, doneRetention: meta.doneRetention }, null, 1) + '\n';
-    await this.app.vault.adapter.write(NOTES_PATH, body);
-    this.mapHasCollapsed = true;
-    this.mapHasDoneRetention = true;
+    const prev = this._notesWriteQueue || Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      await __safetyRef.safeWriteJson({
+        app: this.app,
+        storeId: 'todo-map',
+        vaultPath: NOTES_PATH,
+        payload: body,
+        countFn: __safetyRef.countTodoNodes,
+        force: Boolean(opts.force),
+        notify: opts.notify,
+        snapshotDir: opts.snapshotDir
+      });
+      this.mapMeta = meta;
+      this.notesLoadError = null;
+      this._notesVersion = (this._notesVersion || 0) + 1;
+      this._lastNotes = clean.map(n => ({ ...n, parent: { ...n.parent } }));
+      this.mapHasCollapsed = true;
+      this.mapHasDoneRetention = true;
+    });
+    this._notesWriteQueue = next;
+    await next;
   }
 
   // 改标题：同时改 H1 和文件名（同目录不重名），产出目录不动。BluxOb 卡片按原库目录规范只改 H1，不重命名文件以保 Deck 绑定。返回新路径。
@@ -1580,6 +2320,8 @@ return module.exports; })();
 const __resourceData = (() => { const module = {exports:{}};
 'use strict';
 
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
+
 // 资源导图：与待办解耦，独立管理存量资源与调用手册绑定。
 const RESOURCE_MAP_PATH = '4-Resources/手册/资源导图.json';
 const RESOURCE_MANUAL_DIR = '4-Resources/手册/资源';
@@ -1784,36 +2526,50 @@ class ResourceData {
 
   async load() {
     this.hasCollapsed = false;
-    const file = this.app.vault.getAbstractFileByPath(this.mapPath);
-    if (!file || !('extension' in file)) {
-      return cleanResourceMap({ root: DEFAULT_ROOT, groups: DEFAULT_GROUPS, nodes: [], order: {}, collapsed: [] });
+    const vault = this.app.vault;
+    const file = vault.getAbstractFileByPath(this.mapPath);
+    let raw = null;
+    if (file && 'extension' in file) {
+      raw = await vault.read(file);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.mapPath)) {
+      raw = await vault.adapter.read(this.mapPath);
+    } else {
+      this.loadError = `找不到资源导图文件（${this.mapPath}），已拒绝默认为空。`;
+      throw new Error(this.loadError);
     }
-    const raw = await this.app.vault.read(file);
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error(`资源导图文件 JSON 格式损坏（${this.mapPath}）：${err.message}`);
+      this.loadError = `资源导图文件 JSON 格式损坏（${this.mapPath}）：${err.message}`;
+      throw new Error(this.loadError);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error(`资源导图文件内容无效（${this.mapPath}）。`);
+      this.loadError = `资源导图文件内容无效（${this.mapPath}）。`;
+      throw new Error(this.loadError);
     }
+    this.loadError = null;
     this.hasCollapsed = Array.isArray(parsed.collapsed);
     return cleanResourceMap(parsed);
   }
 
-  async save(state) {
+  async save(state, opts = {}) {
+    if (this.loadError && !opts.force) {
+      throw new Error(`资源导图上次读取失败（${this.loadError}），已拒绝写入。`);
+    }
     const clean = cleanResourceMap(state);
     const payload = JSON.stringify(clean, null, 1) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.mapPath);
-    if (existing && 'extension' in existing) {
-      await vault.modify(existing, payload);
-    } else {
-      const dir = this.mapPath.split('/').slice(0, -1).join('/');
-      if (dir) await this.ensureFolder(dir);
-      await vault.create(this.mapPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'resource-map',
+      vaultPath: this.mapPath,
+      payload,
+      countFn: __safetyRef.countResourceNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.loadError = null;
     this.hasCollapsed = true;
     return clean;
   }
@@ -1896,6 +2652,8 @@ module.exports = {
 return module.exports; })();
 const __ideaData = (() => { const module = {exports:{}};
 'use strict';
+
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
 
 // 选题库 / 想法库：读取并维护 Agent/3-协作/想法库/知识节点.json 与 卡片/ID-*.md，
 // 导图里的临时脑暴文字节点与手动排序独立存于 Agent/3-协作/想法库/导图节点.json。
@@ -2163,10 +2921,21 @@ class IdeaData {
     const vault = this.app.vault;
     let rawNodes = null;
     const nodesFile = vault.getAbstractFileByPath(this.nodesPath);
+    let nodesText = null;
     if (nodesFile && 'extension' in nodesFile) {
-      try { rawNodes = JSON.parse(await vault.read(nodesFile)); }
-      catch (err) { throw new Error(`选题库知识节点 JSON 格式损坏（${this.nodesPath}）：${err.message}`); }
+      nodesText = await vault.read(nodesFile);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.nodesPath)) {
+      nodesText = await vault.adapter.read(this.nodesPath);
+    } else {
+      this.nodesLoadError = `找不到选题库知识节点文件（${this.nodesPath}），已拒绝默认为空。`;
+      throw new Error(this.nodesLoadError);
     }
+    try { rawNodes = JSON.parse(nodesText); }
+    catch (err) {
+      this.nodesLoadError = `选题库知识节点 JSON 格式损坏（${this.nodesPath}）：${err.message}`;
+      throw new Error(this.nodesLoadError);
+    }
+    this.nodesLoadError = null;
     const tree = cleanKnowledgeNodes(rawNodes);
 
     const files = (vault.getMarkdownFiles?.() || []).filter(f => safeIdeaCardPath(f.path));
@@ -2189,10 +2958,21 @@ class IdeaData {
     let rawMeta = null;
     this.hasCollapsed = false;
     const metaFile = vault.getAbstractFileByPath(this.mapPath);
+    let metaText = null;
     if (metaFile && 'extension' in metaFile) {
-      try { rawMeta = JSON.parse(await vault.read(metaFile)); }
-      catch (_) { rawMeta = null; }
+      metaText = await vault.read(metaFile);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.mapPath)) {
+      metaText = await vault.adapter.read(this.mapPath);
+    } else {
+      this.mapLoadError = `找不到选题库导图节点文件（${this.mapPath}），已拒绝默认为空。`;
+      throw new Error(this.mapLoadError);
     }
+    try { rawMeta = JSON.parse(metaText); }
+    catch (err) {
+      this.mapLoadError = `选题库导图节点 JSON 格式损坏（${this.mapPath}）：${err.message}`;
+      throw new Error(this.mapLoadError);
+    }
+    this.mapLoadError = null;
     this.hasCollapsed = Boolean(rawMeta && Array.isArray(rawMeta.collapsed));
     const meta = cleanIdeaMapMeta(rawMeta);
     return {
@@ -2208,20 +2988,30 @@ class IdeaData {
     };
   }
 
-  async saveKnowledgeNodes(state) {
+  async saveKnowledgeNodes(state, opts = {}) {
+    if (this.nodesLoadError && !opts.force) {
+      throw new Error(`选题库知识节点上次读取失败（${this.nodesLoadError}），已拒绝写入。`);
+    }
     const clean = cleanKnowledgeNodes(state);
     const payload = JSON.stringify({ version: clean.version, author: clean.author, nodes: clean.nodes }, null, 2) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.nodesPath);
-    if (existing && 'extension' in existing) await vault.modify(existing, payload);
-    else {
-      await this.ensureFolder(this.nodesPath.split('/').slice(0, -1).join('/'));
-      await vault.create(this.nodesPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'idea-nodes',
+      vaultPath: this.nodesPath,
+      payload,
+      countFn: __safetyRef.countIdeaKnowledgeNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.nodesLoadError = null;
     return clean;
   }
 
-  async saveMapMeta({ notes = [], order = {}, colors = {}, collapsed = [] }) {
+  async saveMapMeta({ notes = [], order = {}, colors = {}, collapsed = [] }, opts = {}) {
+    if (this.mapLoadError && !opts.force) {
+      throw new Error(`选题库导图节点上次读取失败（${this.mapLoadError}），已拒绝写入。`);
+    }
     const clean = cleanIdeaMapMeta({ nodes: notes, order, colors, collapsed });
     const payload = JSON.stringify({
       about: '选题库导图里的脑暴文字节点、同级手动顺序、分支颜色与折叠状态（主知识结构存于 知识节点.json，正式选题卡存于 卡片/）。',
@@ -2230,13 +3020,17 @@ class IdeaData {
       colors: clean.colors,
       collapsed: clean.collapsed
     }, null, 1) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.mapPath);
-    if (existing && 'extension' in existing) await vault.modify(existing, payload);
-    else {
-      await this.ensureFolder(this.mapPath.split('/').slice(0, -1).join('/'));
-      await vault.create(this.mapPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'idea-map',
+      vaultPath: this.mapPath,
+      payload,
+      countFn: __safetyRef.countIdeaMapNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.mapLoadError = null;
     this.hasCollapsed = true;
     return clean;
   }
@@ -2417,6 +3211,8 @@ module.exports = {
 return module.exports; })();
 const __kgraphData = (() => { const module = {exports:{}};
 'use strict';
+
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
 
 // 知识图谱与 Neuroscience CI 数据层：仅读取 知识库/图谱/graph.json，避免全库扫描。
 const KGRAPH_PATH = '知识库/图谱/graph.json';
@@ -2753,33 +3549,47 @@ class KnowledgeGraphData {
   async load() {
     const vault = this.app.vault;
     const f = vault.getAbstractFileByPath(this.path);
-    if (!f || !('extension' in f)) {
-      return normalizeGraph({ domains: [], nodes: [], edges: [] });
+    let text = null;
+    if (f && 'extension' in f) {
+      text = await vault.read(f);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.path)) {
+      text = await vault.adapter.read(this.path);
+    } else {
+      this.loadError = `找不到知识图谱文件（${this.path}），已拒绝默认为空。`;
+      throw new Error(this.loadError);
     }
     let raw;
     try {
-      raw = JSON.parse(await vault.read(f));
+      raw = JSON.parse(text);
     } catch (err) {
-      throw new Error(`知识图谱 JSON 格式损坏（${this.path}）：${err.message}`);
+      this.loadError = `知识图谱 JSON 格式损坏（${this.path}）：${err.message}`;
+      throw new Error(this.loadError);
     }
+    this.loadError = null;
     this._diskHasCanvas = Boolean(validKgCanvasPath(raw?.canvas));
     this._cache = normalizeGraph(raw);
     return this._cache;
   }
 
-  async save(state) {
+  async save(state, opts = {}) {
+    if (this.loadError && !opts.force) {
+      throw new Error(`知识图谱上次读取失败（${this.loadError}），已拒绝写入。`);
+    }
     const now = new Date().toISOString().slice(0, 10);
     state.updated = now;
     const payload = serializeGraph(state);
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.path);
-    if (existing && 'extension' in existing) {
-      await vault.modify(existing, payload);
-    } else {
-      await this.ensureFolder(this.path.split('/').slice(0, -1).join('/'));
-      await vault.create(this.path, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'kgraph',
+      vaultPath: this.path,
+      payload,
+      countFn: __safetyRef.countKGraphNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
     const next = normalizeGraph(JSON.parse(payload));
+    this.loadError = null;
     this._diskHasCanvas = true;
     this._cache = next;
     return next;
@@ -6778,8 +7588,12 @@ class TodoDetailModal extends Modal {
     if (t.status !== 'doing' && isOpen(t)) btn(act, '开始', set('doing'), 'jv-btn', 'play');
     if (isOpen(t)) btn(act, '完成', set('done'), 'jv-btn is-primary', 'check');
     else btn(act, '重新打开', set('todo'), 'jv-btn', 'rotate-ccw');
-    if (t.status === 'done' && this.view.taskFilter === 'open' && this.view.isRetainedDone?.(t, this.view.currentDoneScope?.())) {
-      btn(act, '从看板隐藏', () => { this.view.hideDoneCard(t, this.view.currentDoneScope()); this.close(); }, 'jv-btn is-quiet', 'eye-off');
+    if (t.status === 'done' && this.view.taskFilter === 'open') {
+      const hidden = this.view.isDoneHidden?.(t.path, this.view.currentDoneScope?.());
+      btn(act, hidden ? '取消隐藏' : '从看板隐藏', () => {
+        this.view.toggleDoneHidden?.({todo: t, scope: this.view.currentDoneScope(), immediate: true});
+        this.close();
+      }, 'jv-btn is-quiet', hidden ? 'eye' : 'eye-off');
     }
     if (t.status !== 'archived') btn(act, '归档', set('archived'), 'jv-btn is-quiet', 'archive');
     const canvasGroup = el(act, 'div', 'jv-btn-split');
@@ -6925,17 +7739,23 @@ class TodoCreateModal extends Modal {
       e.preventDefault();
       if (submit.disabled) return;
       submit.disabled = true; err.textContent = '';
+      this.view.todoMutating = true;
+      clearTimeout(this.view.refreshTimer);
       try {
         const payload = {title: title.value, category: cat.value, summary: summary.value, due: due.value, detail: detail.value};
         if (win.value.trim()) payload.window = win.value.trim();
         const file = await this.view.plugin.todos.create(payload);
+        this.view.plugin.todos.invalidate?.(file?.path);
         new Notice('已建卡：' + cat.value);
-        await this.preset.onCreated?.(file);
+        await this.preset.onCreated?.(file, cat.value);
         this.close();
         await this.view.refresh(['todos']);
       } catch (x) {
         submit.disabled = false;
         err.textContent = x.message;
+      } finally {
+        this.view.todoMutating = false;
+        this.view.pendingRefresh = false;
       }
     });
     setTimeout(() => title.focus(), 30);
@@ -7235,6 +8055,96 @@ class IdeaCreateModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+class SnapshotRestoreModal extends Modal {
+  constructor(plugin, initialStore = 'todo-map') {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.storeId = initialStore;
+  }
+  onOpen() {
+    const c = this.contentEl;
+    this.modalEl.classList.add('jv-modal-shell');
+    c.classList.add('dr-life', 'jv-modal', 'jv-snapshot-modal');
+    el(c, 'h2', 'jv-modal-title', '从快照恢复导图节点');
+    const safety = typeof __safety !== 'undefined' ? __safety : null;
+    if (!safety) {
+      el(c, 'p', 'jv-muted', '当前环境不支持本地快照恢复。');
+      return;
+    }
+    const stores = Object.values(safety.STORE_CONFIGS);
+    const tabs = el(c, 'div', 'jv-snapshot-tabs');
+    const listWrap = el(c, 'div', 'jv-snapshot-list');
+    const errEl = el(c, 'div', 'jv-error'); errEl.setAttribute('role', 'alert');
+
+    const drawList = () => {
+      errEl.textContent = '';
+      listWrap.empty();
+      for (const b of tabs.querySelectorAll('button')) {
+        const active = b.dataset.store === this.storeId;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+      const items = safety.listSnapshots(this.storeId, { limit: 20 });
+      if (!items.length) {
+        el(listWrap, 'p', 'jv-muted', '该数据源暂无可用快照。');
+        return;
+      }
+      for (const item of items) {
+        const row = el(listWrap, 'div', 'jv-snapshot-row');
+        const info = el(row, 'div', 'jv-snapshot-info');
+        el(info, 'span', 'jv-snapshot-time', item.displayTime);
+        el(info, 'span', 'jv-snapshot-meta', `${item.count} ${item.unit} · ${item.source}`);
+        let armed = false;
+        const restoreBtn = btn(row, '恢复', async () => {
+          if (!armed) {
+            armed = true;
+            restoreBtn.textContent = '确认恢复';
+            restoreBtn.classList.add('is-primary');
+            return;
+          }
+          restoreBtn.disabled = true;
+          errEl.textContent = '';
+          try {
+            await safety.restoreSnapshot({
+              app: this.app,
+              plugin: this.plugin,
+              storeId: this.storeId,
+              filePath: item.filePath,
+              notify: (m, t) => new Notice(m, t)
+            });
+            const scopeMap = {
+              'todo-map': ['todos', 'todoNotes'],
+              'resource-map': ['resources'],
+              'idea-map': ['ideas'],
+              'idea-nodes': ['ideas'],
+              kgraph: ['kgraph'],
+              'plugin-data': 'all'
+            };
+            const scopes = scopeMap[this.storeId] || 'all';
+            for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) {
+              await leaf.view?.refresh?.(scopes);
+            }
+            this.close();
+          } catch (err) {
+            armed = false;
+            restoreBtn.disabled = false;
+            restoreBtn.textContent = '恢复';
+            restoreBtn.classList.remove('is-primary');
+            errEl.textContent = err?.message || String(err);
+          }
+        }, 'jv-btn is-quiet');
+      }
+    };
+
+    for (const s of stores) {
+      const tab = btn(tabs, s.label, () => { this.storeId = s.id; drawList(); }, 'jv-snapshot-tab');
+      tab.dataset.store = s.id;
+    }
+    drawList();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
 const TODO_SCOPES = {
   snc: {
     scope: 'snc',
@@ -7308,13 +8218,31 @@ function todoScopeForRoute(route) {
 
 const __todoViewMethods = {
   todoCard(parent, t, compact = false) {
-    const card = el(parent, 'article', 'jv-card ' + (compact ? 'is-mindmap ' : '') + 'is-' + t.status + ' ' + dueTone(t.due));
+    const scope = this.currentDoneScope();
+    const doneCls = this.doneToneClass(t, scope);
+    const card = el(parent, 'article', 'jv-card ' + (compact ? 'is-mindmap ' : '') + 'is-' + t.status + (doneCls ? ' ' + doneCls : '') + ' ' + dueTone(t.due));
     card.tabIndex = -1;
     if (!compact) card.setAttribute('aria-label', t.title);
     card.dataset.todoPath = t.path;
     const open = () => new TodoDetailModal(this, t).open();
     card.addEventListener('click', e => { if (!this.draggedTodo && !e.target.closest('button')) open(); });
-    card.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === card) open(); });
+    card.addEventListener('mouseenter', () => { this._hoveredTodoEl = card; });
+    card.addEventListener('mouseleave', () => {
+      if (this._hoveredTodoEl === card) this._hoveredTodoEl = null;
+      if (this.pendingHideKeys?.has(t.path)) this.flushPendingHides({forceKey: t.path});
+    });
+    card.addEventListener('blur', () => {
+      if (!compact && this.pendingHideKeys?.has(t.path)) this.flushPendingHides({forceKey: t.path});
+    });
+    card.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'e' || e.key === 'E')) {
+        e.__drShiMapHandled = true;
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.();
+        this.toggleDoneHidden({todo: t, element: card, scope});
+        return;
+      }
+      if (e.key === 'Enter' && e.target === card) open();
+    });
     if (compact) {
       card.dataset.kind = 'task';
       const row = el(card, 'div', 'jv-card-row'), heading = el(row, 'h3', 'jv-card-title');
@@ -7479,61 +8407,159 @@ const __todoViewMethods = {
     const day = todo.updated || todo.created || '';
     return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : '';
   },
+  doneItemKey(item) {
+    if (!item) return '';
+    if (typeof item === 'string') return item;
+    return item.path ? item.path : (item.id ? 'note:' + item.id : '');
+  },
+  isDoneHidden(itemOrKey, scope = this.currentDoneScope()) {
+    const key = this.doneItemKey(itemOrKey);
+    if (!key) return false;
+    const rule = this.doneRule(scope);
+    return Array.isArray(rule.hidden) && rule.hidden.includes(key);
+  },
+  doneVisualState(item, scope = this.currentDoneScope()) {
+    if (!item) return 'open';
+    const isTask = typeof item.path === 'string' && item.path.length > 0;
+    const isDone = isTask ? item.status === 'done' : Boolean(item.done);
+    if (!isDone) return 'open';
+    const key = isTask ? item.path : 'note:' + item.id;
+    const rule = this.doneRule(scope);
+    if (Array.isArray(rule.hidden) && rule.hidden.includes(key)) return 'hidden';
+    const ms = isTask ? this.doneTimestampOf(item) : (this.ensureDoneRetention().doneAt?.[key] || 0);
+    if (rule.resetAt > 0 && (!ms || ms <= rule.resetAt)) return 'prior';
+    return 'week';
+  },
+  doneToneClass(item, scope = this.currentDoneScope()) {
+    const state = this.doneVisualState(item, scope);
+    if (state === 'week') return 'is-done-week';
+    if (state === 'prior') return 'is-done-prior';
+    if (state === 'hidden') {
+      const key = this.doneItemKey(item);
+      return this.pendingHideKeys?.has(key) ? 'is-hide-pending' : 'is-done-hidden';
+    }
+    return '';
+  },
   isRetainedDone(todo, scope = this.currentDoneScope()) {
     if (!todo || todo.status !== 'done') return false;
-    const rule = this.doneRule(scope);
-    if (rule.mode === 'none') return false;
-    if (Array.isArray(rule.hidden) && rule.hidden.includes(todo.path)) return false;
-    if (rule.mode === 'all') return true;
-    const ms = this.doneTimestampOf(todo), day = this.doneDayOf(todo);
-    if (!ms || !day) return false;
-    if (rule.resetAt > 0 && ms <= rule.resetAt) return false;
-    if (rule.mode === 'manual') return true;
-    if (rule.mode === 'cutoff') return !/^\d{4}-\d{2}-\d{2}$/.test(rule.cutoff) || day >= rule.cutoff;
-    const days = Math.max(1, Math.min(365, Number(rule.days) || 7));
-    const now = new Date(), cut = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
-    const cutIso = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
-    return day >= cutIso;
+    if (this.isDoneHidden(todo.path, scope)) {
+      return Boolean(this.pendingHideKeys?.has(todo.path) || this.showHiddenDone);
+    }
+    return true;
   },
   isRetainedDoneNote(note, scope = this.currentDoneScope()) {
     if (!note || !note.done) return false;
-    const rule = this.doneRule(scope);
-    if (rule.mode === 'none') return false;
     const key = 'note:' + note.id;
-    if (Array.isArray(rule.hidden) && rule.hidden.includes(key)) return false;
-    if (rule.mode === 'all') return true;
-    const ms = this.ensureDoneRetention().doneAt?.[key] || 0;
-    if (rule.resetAt > 0 && (!ms || ms <= rule.resetAt)) return false;
-    if (rule.mode === 'manual') return true;
-    if (!ms) return false;
-    const dt = new Date(ms);
-    const day = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    if (rule.mode === 'cutoff') return !/^\d{4}-\d{2}-\d{2}$/.test(rule.cutoff) || day >= rule.cutoff;
-    const days = Math.max(1, Math.min(365, Number(rule.days) || 7));
-    const now = new Date(), cut = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
-    const cutIso = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
-    return day >= cutIso;
+    if (this.isDoneHidden(key, scope)) {
+      return Boolean(this.pendingHideKeys?.has(key) || this.showHiddenDone);
+    }
+    return true;
   },
   isVisibleMapNote(note, scope = this.currentDoneScope()) {
     if (!note) return false;
     if (this.taskFilter === 'open') return !note.done || this.isRetainedDoneNote(note, scope);
     return true;
   },
-  hideDoneCard(todo, scope = this.currentDoneScope()) {
-    if (!todo?.path) return;
-    const rule = this.doneRule(scope);
-    if (!rule.hidden.includes(todo.path)) rule.hidden.push(todo.path);
-    this.persistDoneRetention();
-    new Notice(`已隐藏「${todo.title}」（可在保留菜单恢复或切「全部展示」查看）`);
-    this.render();
+  applyDoneClassesToElement(element, item, scope = this.currentDoneScope()) {
+    if (!element) return;
+    element.classList.remove('is-done-week', 'is-done-prior', 'is-hide-pending', 'is-done-hidden');
+    const cls = this.doneToneClass(item, scope);
+    if (cls) element.classList.add(cls);
   },
-  hideDoneNote(note, scope = this.currentDoneScope()) {
-    if (!note?.id) return;
-    const key = 'note:' + note.id, rule = this.doneRule(scope);
-    if (!rule.hidden.includes(key)) rule.hidden.push(key);
+  refreshDoneControlsInPlace(scope = this.currentDoneScope()) {
+    const slot = this.contentEl?.querySelector?.('.jv-done-slot');
+    if (!slot) return;
+    const list = this.mapVisible || this.filteredTodos();
+    const weekTasks = list.filter(t => this.doneVisualState(t, scope) === 'week').length;
+    const weekNotes = this.countWeekDoneNotes(scope);
+    this.renderDoneRetentionControls(slot, scope, weekTasks + weekNotes);
+  },
+  toggleDoneHidden({todo = null, note = null, element = null, scope = this.currentDoneScope(), immediate = false} = {}) {
+    const item = todo || note;
+    if (!item) return false;
+    const isTask = Boolean(todo);
+    const isDone = isTask ? todo.status === 'done' : Boolean(note.done);
+    if (!isDone) {
+      new Notice('只有已勾选完成的待办才能切换隐藏（Ctrl+E）');
+      return false;
+    }
+    const key = isTask ? todo.path : 'note:' + note.id;
+    const rule = this.doneRule(scope);
+    this.pendingHideKeys = this.pendingHideKeys || new Set();
+    const wasHidden = rule.hidden.includes(key);
+    if (wasHidden) {
+      rule.hidden = rule.hidden.filter(p => p !== key);
+      this.pendingHideKeys.delete(key);
+      this.persistDoneRetention();
+      if (element && element.isConnected) {
+        this.applyDoneClassesToElement(element, item, scope);
+        this.refreshDoneControlsInPlace(scope);
+      } else {
+        this.render();
+      }
+      return true;
+    }
+    rule.hidden.push(key);
     this.persistDoneRetention();
-    new Notice(`已隐藏「${note.text}」（可在保留菜单恢复或切「全部展示」查看）`);
+    if (immediate) {
+      this.pendingHideKeys.delete(key);
+      this.render();
+      return true;
+    }
+    if (this.showHiddenDone) {
+      this.pendingHideKeys.delete(key);
+      if (element && element.isConnected) {
+        this.applyDoneClassesToElement(element, item, scope);
+        this.refreshDoneControlsInPlace(scope);
+      } else {
+        this.render();
+      }
+      return true;
+    }
+    this.pendingHideKeys.add(key);
+    if (element && element.isConnected) {
+      this.applyDoneClassesToElement(element, item, scope);
+      this.refreshDoneControlsInPlace(scope);
+    } else {
+      this.render();
+    }
+    return true;
+  },
+  flushPendingHides({keepKey = null, forceKey = null} = {}) {
+    if (!this.pendingHideKeys?.size) return false;
+    let flushed = false;
+    if (forceKey) {
+      if (this.pendingHideKeys.has(forceKey)) {
+        this.pendingHideKeys.delete(forceKey);
+        flushed = true;
+      }
+    } else {
+      for (const k of [...this.pendingHideKeys]) {
+        if (k !== keepKey) {
+          this.pendingHideKeys.delete(k);
+          flushed = true;
+        }
+      }
+    }
+    if (!flushed) return false;
+    const selKey = this.todoSel
+      ? (this.todoSel.kind === 'task' ? this.todoSel.key : this.todoSel.kind === 'note' ? 'note:' + this.todoSel.key : null)
+      : null;
+    if (selKey && !this.pendingHideKeys.has(selKey) && this.isDoneHidden(selKey) && !this.showHiddenDone) {
+      this.todoSel = null;
+    }
     this.render();
+    return true;
+  },
+  hideDoneCard(todo, scope = this.currentDoneScope(), {immediate = true} = {}) {
+    if (!todo?.path) return;
+    this.toggleDoneHidden({todo, scope, immediate});
+    new Notice(`已隐藏「${todo.title}」（可在顶部「显示已隐藏」中查看或按 Ctrl+E 恢复）`);
+  },
+  hideDoneNote(note, scope = this.currentDoneScope(), {immediate = true} = {}) {
+    if (!note?.id) return;
+    this.toggleDoneHidden({note, scope, immediate});
+    new Notice(`已隐藏「${note.text}」（可在顶部「显示已隐藏」中查看或按 Ctrl+E 恢复）`);
   },
   countRetainedDoneNotes(scope, roots = null) {
     if (this.taskFilter !== 'open') return 0;
@@ -7553,102 +8579,69 @@ const __todoViewMethods = {
     for (const [kind, key] of roots) visit(kind, key);
     return count;
   },
+  countWeekDoneNotes(scope, roots = null) {
+    if (this.taskFilter !== 'open') return 0;
+    const allNotes = this.todoNotes || [];
+    if (!roots) return allNotes.filter(n => this.doneVisualState(n, scope) === 'week').length;
+    const visibleIds = new Set();
+    let count = 0;
+    const visit = (kind, key) => {
+      for (const n of allNotes) {
+        if (n.parent?.kind !== kind || n.parent?.key !== key || visibleIds.has(n.id)) continue;
+        if (!this.isVisibleMapNote(n, scope)) continue;
+        visibleIds.add(n.id);
+        if (this.doneVisualState(n, scope) === 'week') count++;
+        visit('note', n.id);
+      }
+    };
+    for (const [kind, key] of roots) visit(kind, key);
+    return count;
+  },
   resetReportedDone(scope = this.currentDoneScope()) {
     const rule = this.doneRule(scope);
-    if (rule.mode === 'all') rule.mode = 'manual';
+    rule.mode = 'manual';
     rule.resetAt = Date.now();
     this.persistDoneRetention();
     const scopeName = TODO_SCOPES[scope]?.title || '待办看板';
-    new Notice(`已收起 ${scopeName} 本轮已完成进度，之后新勾选的会继续保留`);
+    new Notice(`${scopeName} 已完成组会汇报，开启新的一周：此前已完成项已变为灰字灰删除线，后续新勾选为黑字黑删除线`);
     this.render();
   },
   restoreHiddenDone(scope = this.currentDoneScope()) {
     const rule = this.doneRule(scope);
     rule.hidden = [];
-    rule.resetAt = 0;
+    this.pendingHideKeys?.clear?.();
+    this.showHiddenDone = false;
     this.persistDoneRetention();
-    new Notice('已恢复隐藏的已完成项');
+    new Notice('已恢复全部手动隐藏的已完成项');
     this.render();
   },
   doneRuleLabel(rule) {
-    if (rule.mode === 'all') return '全部展示';
-    if (rule.mode === 'none') return '全部隐藏';
-    if (rule.mode === 'manual') return '汇报后隐藏';
-    if (rule.mode === 'cutoff' && rule.cutoff) return `${rule.cutoff.slice(5)} 起保留`;
-    return `保留近 ${rule.days || 7} 天`;
+    return rule.hidden?.length ? `已隐藏 ${rule.hidden.length}` : '已完成';
   },
-  renderDoneRetentionControls(slot, scope, retainedCount) {
+  renderDoneRetentionControls(slot, scope, weekDoneCount) {
     slot.empty();
     if (this.taskFilter !== 'open') return;
     const rule = this.doneRule(scope);
     const wrap = el(slot, 'div', 'jv-done-ctrl');
-    let pop = null;
-    const closePop = () => { if (pop) pop.hidden = true; trigger.setAttribute('aria-expanded', 'false'); };
-    const buildPop = () => {
-      if (pop) return pop;
-      pop = el(wrap, 'div', 'jv-done-popover');
-      const applyRule = patch => {
-        const cur = this.doneRule(scope);
-        if (patch.mode === 'manual' && !cur.resetAt) {
-          const now = new Date(), base = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (cur.days || 7));
-          cur.resetAt = base.getTime();
-        }
-        Object.assign(cur, patch);
-        if (patch.mode === 'cutoff') cur.resetAt = 0;
-        this.persistDoneRetention();
-        closePop();
+    const resetLabel = weekDoneCount > 0 ? `已完成组会汇报 · ${weekDoneCount}` : '已完成组会汇报';
+    const resetBtn = btn(wrap, resetLabel, () => this.resetReportedDone(scope), 'jv-done-reset' + (weekDoneCount > 0 ? '' : ' is-idle'), 'check-check');
+    resetBtn.title = '开启新的一周：此前已完成项从黑字变灰字，之后新勾选的为黑字删除线';
+
+    const hiddenCount = Array.isArray(rule.hidden) ? rule.hidden.length : 0;
+    if (hiddenCount > 0 || this.showHiddenDone) {
+      const toggleLabel = this.showHiddenDone ? `收起已隐藏（${hiddenCount}）` : `显示已隐藏（${hiddenCount}）`;
+      const toggleBtn = btn(wrap, toggleLabel, () => {
+        this.showHiddenDone = !this.showHiddenDone;
+        this.pendingHideKeys?.clear?.();
         this.render();
-      };
-      const presets = el(pop, 'div', 'jv-done-presets');
-      for (const [label, active, patch] of [
-        ['汇报后隐藏', rule.mode === 'manual', {mode: 'manual'}],
-        ['近 7 天', rule.mode === 'days' && rule.days === 7, {mode: 'days', days: 7}],
-        ['近 10 天', rule.mode === 'days' && rule.days === 10, {mode: 'days', days: 10}],
-        ['全部展示', rule.mode === 'all', {mode: 'all', hidden: [], resetAt: 0}],
-        ['全部隐藏', rule.mode === 'none', {mode: 'none'}]
-      ]) {
-        const b = btn(presets, label, () => applyRule(patch), 'jv-done-opt' + (active ? ' is-active' : ''));
-        b.setAttribute('aria-pressed', String(active));
+      }, 'jv-done-trigger' + (this.showHiddenDone ? ' is-active' : ''), this.showHiddenDone ? 'eye' : 'eye-off');
+      toggleBtn.setAttribute('aria-pressed', String(Boolean(this.showHiddenDone)));
+      toggleBtn.title = '查看或用 Ctrl+E 取消隐藏';
+      if (this.showHiddenDone && hiddenCount > 0) {
+        const restoreBtn = btn(wrap, '全部取消隐藏', () => this.restoreHiddenDone(scope), 'jv-done-restore-inline', 'rotate-ccw');
+        restoreBtn.title = '取消所有手动隐藏';
       }
-      const daysRow = el(pop, 'label', 'jv-done-row');
-      el(daysRow, 'span', '', '自动隐藏');
-      const daysInput = el(daysRow, 'input', 'jv-done-days');
-      daysInput.type = 'number'; daysInput.min = '1'; daysInput.max = '365'; daysInput.step = '1'; daysInput.value = String(rule.days || 7); daysInput.setAttribute('aria-label', '自动隐藏天数');
-      el(daysRow, 'span', '', '天前');
-      const commitDays = () => { const v = Math.max(1, Math.min(365, Math.round(Number(daysInput.value) || 7))); applyRule({mode: 'days', days: v}); };
-      daysInput.addEventListener('change', commitDays);
-      daysInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commitDays(); } });
-
-      const dateRow = el(pop, 'label', 'jv-done-row');
-      el(dateRow, 'span', '', '保留此日起');
-      const dateInput = el(dateRow, 'input', 'jv-done-date');
-      dateInput.type = 'date'; dateInput.value = rule.cutoff || ''; dateInput.setAttribute('aria-label', '保留起始日期');
-      dateInput.addEventListener('change', () => { if (dateInput.value) applyRule({mode: 'cutoff', cutoff: dateInput.value}); });
-
-      if (rule.hidden.length || rule.resetAt > 0) {
-        const foot = el(pop, 'div', 'jv-done-foot');
-        btn(foot, rule.hidden.length ? `恢复已隐藏项（${rule.hidden.length}）` : '恢复本轮已收起项', () => { closePop(); this.restoreHiddenDone(scope); }, 'jv-done-restore', 'rotate-ccw');
-      }
-      return pop;
-    };
-    const trigger = btn(wrap, this.doneRuleLabel(rule), () => {
-      const p = buildPop();
-      if (p.dataset.ready === '1') p.hidden = !p.hidden; else { p.dataset.ready = '1'; p.hidden = false; }
-      trigger.setAttribute('aria-expanded', String(!p.hidden));
-    }, 'jv-done-trigger', 'history');
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.title = '已完成保留方式';
-
-    if (retainedCount > 0) {
-      const resetBtn = btn(wrap, `已汇报 · ${retainedCount}`, () => this.resetReportedDone(scope), 'jv-done-reset', 'check-check');
-      resetBtn.title = '收起当前已完成项';
     }
-    const doc = wrap.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    const onDocDown = e => { if (!wrap.isConnected) { doc?.removeEventListener?.('pointerdown', onDocDown); return; } if (pop && !pop.hidden && !wrap.contains(e.target)) closePop(); };
-    const onDocKey = e => { if (!wrap.isConnected) { doc?.removeEventListener?.('keydown', onDocKey); return; } if (pop && !pop.hidden && e.key === 'Escape') closePop(); };
-    doc?.addEventListener?.('pointerdown', onDocDown);
-    doc?.addEventListener?.('keydown', onDocKey);
   },
 
   filteredTodos() {
@@ -7694,7 +8687,12 @@ const __todoViewMethods = {
       if (status === 'done') {
         ret.doneAt[todo.path] = Date.now();
         for (const sc of Object.values(ret.scopes)) sc.hidden = sc.hidden.filter(p => p !== todo.path);
-      } else delete ret.doneAt[todo.path];
+        this.pendingHideKeys?.delete?.(todo.path);
+      } else {
+        delete ret.doneAt[todo.path];
+        for (const sc of Object.values(ret.scopes)) sc.hidden = sc.hidden.filter(p => p !== todo.path);
+        this.pendingHideKeys?.delete?.(todo.path);
+      }
       this.persistDoneRetention();
       new Notice(`已标为「${STATUS_LABEL[status]}」`);
       const onBoard = this.route === 'todo' || Boolean(todoScopeForRoute(this.route));
@@ -7704,13 +8702,15 @@ const __todoViewMethods = {
         const card = !canvas && this.route === 'todo' ? [...this.contentEl.querySelectorAll('.jv-card')].find(node => node.dataset.todoPath === todo.path) : null;
         if (card) {
           for (const st of ['todo', 'doing', 'waiting', 'done', 'archived']) card.classList.toggle('is-' + st, st === status);
+          this.applyDoneClassesToElement(card, todo, 'all');
           const chk = card.querySelector('.jv-check');
           if (chk) { chk.disabled = false; chk.classList.toggle('is-checked', status === 'done'); }
           const list = this.filteredTodos(), retained = list.filter(t => t.status === 'done').length, openCnt = list.length - retained;
+          const weekDone = list.filter(t => this.doneVisualState(t, 'all') === 'week').length + this.countWeekDoneNotes('all');
           const rootCount = this.contentEl.querySelector('.jv-tree-count');
           if (rootCount) rootCount.textContent = retained ? `${openCnt} 待办 · ${retained} 已完成` : `${list.length} 项`;
           const slot = this.contentEl.querySelector('.jv-done-slot');
-          if (slot) this.renderDoneRetentionControls(slot, 'all', retained);
+          if (slot) this.renderDoneRetentionControls(slot, 'all', weekDone);
         } else this.render();
       } else this.removeTodoFromView(todo);
       this.restoreTodoPosition(position);
@@ -7871,8 +8871,9 @@ const __todoViewMethods = {
       this.mapVisible = list;
       const retainedTaskDone = this.taskFilter === 'open' ? list.filter(t => t.status === 'done').length : 0;
       const retainedDone = retainedTaskDone + this.countRetainedDoneNotes('all');
+      const weekDone = this.taskFilter === 'open' ? list.filter(t => this.doneVisualState(t, 'all') === 'week').length + this.countWeekDoneNotes('all') : 0;
       const openCount = list.length - retainedTaskDone;
-      if (doneSlot) this.renderDoneRetentionControls(doneSlot, 'all', retainedDone);
+      if (doneSlot) this.renderDoneRetentionControls(doneSlot, 'all', weekDone);
       const count = el(target, 'p', 'jv-muted', list.length ? `${list.length} 张卡片` : '没有符合条件的待办。');
       count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
       const groups = new Map();
@@ -7904,7 +8905,7 @@ const __todoViewMethods = {
       for (const domain of domains) {
         const items = domainGroups.get(domain.id);
         if (domain.inbox && !inbox.length && !this.mapPlacedUnder('domain', 'inbox').length) continue;
-        if (!items.length && !domain.custom) continue;
+        if (!items.length && !domain.custom && !this.mapNotesUnder('domain', domain.id).length && !this.mapPlacedUnder('domain', domain.id).length) continue;
         const size = items.reduce((sum, [, entries]) => sum + Math.max(1, entries.length), 0) + 1;
         const side = weight.right <= weight.left ? 'right' : 'left';
         weight[side] += size;
@@ -7933,7 +8934,8 @@ const __todoViewMethods = {
     const titleText = cfg.boardTitle, rootDefault = cfg.title;
     const matchScope = t => this.isScopedTodo(scope, t);
     const allScopeTodos = (this.todos || []).filter(matchScope);
-    const defaultCat = allScopeTodos.find(isOpen)?.category || allScopeTodos[0]?.category || cfg.defaultCategory;
+    const scopeNativeTodos = allScopeTodos.filter(t => cfg.matchCategory(t.category));
+    const defaultCat = scopeNativeTodos.find(isOpen)?.category || scopeNativeTodos[0]?.category || cfg.defaultCategory;
 
     const h = el(body, 'header', 'jv-board-head');
     el(el(h, 'div', ''), 'h1', 'jv-greet', titleText);
@@ -7944,7 +8946,18 @@ const __todoViewMethods = {
       const b = btn(sw, label, () => { if (!active) this.navigate(route); }, 'jv-view-tab' + (active ? ' is-active' : ''), sym);
       b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(active));
     }
-    btn(actions, '新建待办', () => new TodoCreateModal(this, {category: defaultCat}).open(), 'jv-btn is-primary', 'plus');
+    btn(actions, '新建待办', () => new TodoCreateModal(this, {
+      category: defaultCat,
+      onCreated: async (file, createdCategory) => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        if (!cfg.matchCategory(createdCategory) || !meta.removedCategories.includes(createdCategory) || meta.placements[file.path]) return;
+        const targetDomainId = this.scopedDomainObj(scope)?.id || cfg.fallbackDomainId;
+        meta.placements[file.path] = 'domain:' + targetDomainId;
+        this.todoSel = {kind: 'task', key: file.path};
+        try { await this.saveMapNotes(); } catch (error) { delete meta.placements[file.path]; throw error; }
+      }
+    }).open(), 'jv-btn is-primary', 'plus');
     if (cfg.showBluxCloud) btn(actions, 'Blux 云看板', () => this.openBluxBoard(), 'jv-btn', 'cloud');
 
     const bar = el(body, 'div', 'jv-filters jv-scoped-filters');
@@ -7992,7 +9005,8 @@ const __todoViewMethods = {
         ...list.map(t => ['task', t.path])
       ];
       const retainedDone = retainedTaskDone + this.countRetainedDoneNotes(scope, noteRoots);
-      this.renderDoneRetentionControls(doneSlot, scope, retainedDone);
+      const weekDone = this.taskFilter === 'open' ? list.filter(t => this.doneVisualState(t, scope) === 'week').length + this.countWeekDoneNotes(scope, noteRoots) : 0;
+      this.renderDoneRetentionControls(doneSlot, scope, weekDone);
       const map = el(target, 'div', 'jv-columns jv-task-tree jv-scoped-tree');
       map.tabIndex = 0; map.setAttribute('role', 'region'); map.setAttribute('aria-label', `${rootDefault} 待办思维导图`);
       map.dataset.scope = scope; map.dataset.scopeDomain = scopeDomainId;
@@ -8055,10 +9069,17 @@ const __todoViewMethods = {
   todoScopedNote(parent, note, color, cols) {
     const ck = 'note:' + note.id, collapsed = this.todoCollapsed.has(ck);
     const kids = this.mapNotesUnder('note', note.id), tasks = this.mapPlacedUnder('note', note.id), total = kids.length + tasks.length;
-    const wrap = el(parent, 'section', 'jv-mind-domain jv-scoped-note' + (note.done ? ' is-done' : ''));
+    const scope = this.currentDoneScope();
+    const doneCls = this.doneToneClass(note, scope);
+    const wrap = el(parent, 'section', 'jv-mind-domain jv-scoped-note' + (note.done ? ' is-done' : '') + (doneCls ? ' ' + doneCls : ''));
     wrap.dataset.noteId = note.id; wrap.style.setProperty('--jv-mind-color', color);
     if (collapsed) wrap.classList.add('is-collapsed');
     const head = el(wrap, 'header', 'jv-mind-domain-head'); head.dataset.kind = 'note'; head.dataset.noteId = note.id;
+    wrap.addEventListener('mouseenter', () => { this._hoveredTodoEl = head; });
+    wrap.addEventListener('mouseleave', () => {
+      if (this._hoveredTodoEl === head) this._hoveredTodoEl = null;
+      if (this.pendingHideKeys?.has(ck)) this.flushPendingHides({forceKey: ck});
+    });
     let toggle, fold;
     const flip = () => {
       const next = !this.todoCollapsed.has(ck);
@@ -8153,6 +9174,29 @@ const __todoViewMethods = {
     m.refreshActive?.();
     if (!m.active?.() || event.isComposing || event.target?.closest?.('.jv-map-input')) return;
     const k = event.key;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && (k === 'e' || k === 'E')) {
+      const targetNode = this.mapSelected() || (this._hoveredTodoEl?.isConnected ? this._hoveredTodoEl : null);
+      if (targetNode) {
+        const tk = targetNode.dataset.kind;
+        if (tk === 'task') {
+          const todo = (this.todos || []).find(t => t.path === targetNode.dataset.todoPath);
+          if (todo) {
+            this.toggleDoneHidden({todo, element: targetNode});
+            event.__drShiMapHandled = true; event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.();
+            return;
+          }
+        } else if (tk === 'note') {
+          const note = (this.todoNotes || []).find(n => n.id === targetNode.dataset.noteId);
+          if (note) {
+            const wrap = targetNode.closest('.jv-note,.jv-scoped-note') || targetNode;
+            this.toggleDoneHidden({note, element: wrap});
+            event.__drShiMapHandled = true; event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.();
+            return;
+          }
+        }
+      }
+      return;
+    }
     if (this.todoMapCommitting) {
       if (k === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) { this.todoMapQueuedAdd = 'sibling'; event.__drShiMapHandled = true; event.preventDefault(); event.stopPropagation(); }
       else if (k === 'Tab' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) { this.todoMapQueuedAdd = 'child'; event.__drShiMapHandled = true; event.preventDefault(); event.stopPropagation(); }
@@ -8199,6 +9243,23 @@ const __todoViewMethods = {
       if (kind === 'note') { const note = (this.todoNotes || []).find(n => n.id === hit.dataset.noteId); if (!note) return; event.preventDefault(); this.mapSelect(hit, {reveal: false}); this.mapNoteMenu(note, event); }
     });
     map.addEventListener('keydown', event => this.handleTodoMapKeydown(event));
+    const doc = map.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && typeof doc.addEventListener === 'function') {
+      if (this._todoCtrlEHandler) doc.removeEventListener('keydown', this._todoCtrlEHandler, true);
+      const onDocCtrlE = event => {
+        if (!map.isConnected) { doc.removeEventListener('keydown', onDocCtrlE, true); if (this._todoCtrlEHandler === onDocCtrlE) this._todoCtrlEHandler = null; return; }
+        if (event.__drShiMapHandled || event.isComposing) return;
+        if (!(event.ctrlKey || event.metaKey) || event.altKey || (event.key !== 'e' && event.key !== 'E')) return;
+        if (event.target?.closest?.('input,textarea,.jv-map-input,.cm-content')) return;
+        const ae = doc.activeElement;
+        const inView = Boolean((ae && this.contentEl.contains(ae)) || (event.target && this.contentEl.contains(event.target)));
+        const hovered = this._hoveredTodoEl?.isConnected && this.contentEl.contains(this._hoveredTodoEl) ? this._hoveredTodoEl : null;
+        if (!inView && (!hovered || ae?.closest?.('input,textarea,.cm-content'))) return;
+        this.handleTodoMapKeydown(event);
+      };
+      this._todoCtrlEHandler = onDocCtrlE;
+      doc.addEventListener('keydown', onDocCtrlE, true);
+    }
     const restoreFocus = () => {
       const doc = map.ownerDocument || (typeof document !== 'undefined' ? document : null), ae = doc?.activeElement;
       if (ae?.closest?.('.jv-map-input')) return;
@@ -8219,6 +9280,8 @@ const __todoViewMethods = {
     const stage = this.todoMap?.stage; if (!stage) return;
     for (const old of stage.querySelectorAll('.is-selected')) old.classList.remove('is-selected');
     this.todoSel = node ? {kind: node.dataset.kind, key: this.mapKey(node)} : null;
+    const nextKey = node ? (node.dataset.kind === 'task' ? node.dataset.todoPath : node.dataset.kind === 'note' ? 'note:' + node.dataset.noteId : null) : null;
+    if (this.flushPendingHides({keepKey: nextKey})) return;
     if (node) node.classList.add('is-selected');
     this.placeMapOverlay();
     if (node && reveal) this.mapReveal(node);
@@ -8491,9 +9554,17 @@ const __todoViewMethods = {
     return false;
   },
   renderMapNote(container, note) {
-    const wrap = el(container, 'div', 'jv-note' + (note.done ? ' is-done' : '')); wrap.dataset.noteId = note.id;
+    const scope = this.currentDoneScope();
+    const doneCls = this.doneToneClass(note, scope);
+    const noteKey = 'note:' + note.id;
+    const wrap = el(container, 'div', 'jv-note' + (note.done ? ' is-done' : '') + (doneCls ? ' ' + doneCls : '')); wrap.dataset.noteId = note.id;
     const head = el(wrap, 'div', 'jv-note-head'); head.dataset.kind = 'note'; head.dataset.noteId = note.id;
-    this.renderNodeText(el(head, 'span', 'jv-note-text'), note.text, TODO_SCOPES[this.currentDoneScope()]?.linkSourcePath || '');
+    wrap.addEventListener('mouseenter', () => { this._hoveredTodoEl = head; });
+    wrap.addEventListener('mouseleave', () => {
+      if (this._hoveredTodoEl === head) this._hoveredTodoEl = null;
+      if (this.pendingHideKeys?.has(noteKey)) this.flushPendingHides({forceKey: noteKey});
+    });
+    this.renderNodeText(el(head, 'span', 'jv-note-text'), note.text, TODO_SCOPES[scope]?.linkSourcePath || '');
     const check = btn(head, '', async () => {
       check.disabled = true;
       try { await this.toggleMapNoteDone(note); } catch (e) { check.disabled = false; report(e); }
@@ -8516,10 +9587,12 @@ const __todoViewMethods = {
       note.done = true;
       ret.doneAt[key] = Date.now();
       for (const sc of Object.values(ret.scopes)) sc.hidden = (sc.hidden || []).filter(p => p !== key);
+      this.pendingHideKeys?.delete?.(key);
     } else {
       delete note.done;
       delete ret.doneAt[key];
       for (const sc of Object.values(ret.scopes)) sc.hidden = (sc.hidden || []).filter(p => p !== key);
+      this.pendingHideKeys?.delete?.(key);
     }
     try {
       await this.saveMapNotes();
@@ -8581,6 +9654,7 @@ const __todoViewMethods = {
         if (TODO_SCOPES[ref.key]) return TODO_SCOPES[ref.key].defaultCategory;
         const d = this.allDomains().find(x => x.id === ref.key);
         if (d && (d.name === 'SnC' || (d.prefixes || []).includes('SnC'))) return 'SnC/课题与任务';
+        if (d?.prefixes?.length) return d.prefixes[0];
         return todoScopeForRoute(this.route)?.defaultCategory || '';
       }
       if (ref.kind !== 'note') return '';
@@ -8588,15 +9662,124 @@ const __todoViewMethods = {
     }
     return '';
   },
+  createTodoUnderNote(note) {
+    if (!note?.id) return;
+    new TodoCreateModal(this, {
+      category: this.mapNoteCategory(note),
+      onCreated: async file => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        const hadPrev = Object.prototype.hasOwnProperty.call(meta.placements, file.path);
+        const prevPlacement = meta.placements[file.path];
+        const noteKey = 'note:' + note.id;
+        const wasCollapsed = Boolean(this.todoCollapsed?.has(noteKey));
+        meta.placements[file.path] = note.id;
+        if (wasCollapsed) {
+          this.todoCollapsed.delete(noteKey);
+          if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+        }
+        try { await this.saveMapNotes(); } catch (error) {
+          if (hadPrev) meta.placements[file.path] = prevPlacement; else delete meta.placements[file.path];
+          if (wasCollapsed) {
+            this.todoCollapsed.add(noteKey);
+            if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+          }
+          throw error;
+        }
+        this.todoSel = {kind: 'task', key: file.path};
+      }
+    }).open();
+  },
   convertMapNote(note) {
+    const parent = note?.parent ? {kind: note.parent.kind, key: note.parent.key} : null;
     new TodoCreateModal(this, {
       title: note.text,
       category: this.mapNoteCategory(note),
-      onCreated: async file => {
-        for (const n of this.todoNotes) if (n.parent?.kind === 'note' && n.parent.key === note.id) n.parent = {kind: 'task', key: file.path};
+      onCreated: async (file, createdCategory) => {
+        if (!file?.path || !Array.isArray(this.todoNotes)) return;
+        const meta = this.mapMeta();
+        const oldNoteKey = 'note:' + note.id;
+        const newTaskKey = 'task:' + file.path;
+        const prevNotes = this.todoNotes.map(n => ({...n, parent: n.parent ? {...n.parent} : n.parent}));
+        const prevPlacements = {...meta.placements};
+        const prevOrder = Object.fromEntries(Object.entries(meta.order || {}).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
+        const prevCollapsed = this.todoCollapsed ? new Set(this.todoCollapsed) : null;
+        const ret = this.ensureDoneRetention?.();
+        const prevDoneAt = ret?.doneAt ? {...ret.doneAt} : null;
+        const prevHidden = ret?.scopes ? Object.fromEntries(Object.entries(ret.scopes).map(([k, sc]) => [k, [...(sc.hidden || [])]])) : null;
+
+        for (const n of this.todoNotes) {
+          if (n.parent?.kind === 'note' && n.parent.key === note.id) n.parent = {kind: 'task', key: file.path};
+        }
+        for (const [p, v] of Object.entries(meta.placements)) {
+          if (v === note.id && p !== file.path) meta.placements[p] = newTaskKey;
+        }
+
+        let keepParentOrder = false;
+        if (parent?.kind === 'note' && parent.key && parent.key !== note.id && this.todoNotes.some(n => n.id === parent.key)) {
+          meta.placements[file.path] = parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'task' && parent.key && parent.key !== file.path) {
+          meta.placements[file.path] = 'task:' + parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'domain' && parent.key) {
+          meta.placements[file.path] = 'domain:' + parent.key;
+          keepParentOrder = true;
+        } else if (parent?.kind === 'category' && parent.key) {
+          if (!createdCategory || createdCategory === parent.key) {
+            delete meta.placements[file.path];
+            keepParentOrder = true;
+          }
+        }
+
+        if (meta.order[oldNoteKey]) {
+          meta.order[newTaskKey] = meta.order[oldNoteKey];
+          delete meta.order[oldNoteKey];
+        }
+        const parentKey = parent?.kind && parent?.key ? parent.kind + ':' + parent.key : '';
+        for (const [k, list] of Object.entries(meta.order)) {
+          if (!Array.isArray(list) || !list.includes(oldNoteKey)) continue;
+          const isParentList = keepParentOrder && parentKey && (k === parentKey || k === parentKey + ':left' || k === parentKey + ':right');
+          if (isParentList) {
+            meta.order[k] = list.map(v => v === oldNoteKey ? newTaskKey : v);
+          } else {
+            const filtered = list.filter(v => v !== oldNoteKey);
+            if (filtered.length) meta.order[k] = filtered;
+            else delete meta.order[k];
+          }
+        }
+
+        if (this.todoCollapsed) {
+          if (this.todoCollapsed.has(oldNoteKey)) {
+            this.todoCollapsed.delete(oldNoteKey);
+            this.todoCollapsed.add(newTaskKey);
+          }
+          if (parentKey) this.todoCollapsed.delete(parentKey);
+          if (parent?.kind === 'category' && parent.key) this.todoCollapsed.delete(parent.key);
+          if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+        }
+
+        if (ret) {
+          delete ret.doneAt?.[oldNoteKey];
+          for (const sc of Object.values(ret.scopes || {})) {
+            if (Array.isArray(sc?.hidden) && sc.hidden.includes(oldNoteKey)) sc.hidden = sc.hidden.filter(v => v !== oldNoteKey);
+          }
+        }
+
         this.todoNotes = this.todoNotes.filter(n => n.id !== note.id);
         this.todoSel = {kind: 'task', key: file.path};
-        await this.saveMapNotes();
+        try { await this.saveMapNotes(); } catch (error) {
+          this.todoNotes = prevNotes;
+          meta.placements = prevPlacements;
+          meta.order = prevOrder;
+          if (prevCollapsed) {
+            this.todoCollapsed = prevCollapsed;
+            if (this.plugin?.settings) this.plugin.settings.todoCollapsed = [...this.todoCollapsed];
+          }
+          if (ret && prevDoneAt) ret.doneAt = prevDoneAt;
+          if (ret && prevHidden) for (const [k, list] of Object.entries(prevHidden)) if (ret.scopes[k]) ret.scopes[k].hidden = list;
+          throw error;
+        }
       }
     }).open();
   },
@@ -9102,10 +10285,12 @@ const __todoViewMethods = {
     const firstLink = typeof tokenizeInlineLinks === 'function' ? tokenizeInlineLinks(note.text).find(t => t.type !== 'text') : null;
     if (firstLink) menu.addItem(i => i.setTitle(`打开链接：${firstLink.label}`).setIcon('external-link').onClick(() => Promise.resolve(openInlineLink(this.app, firstLink, TODO_SCOPES[this.currentDoneScope()]?.linkSourcePath || '')).catch(report)));
     if (note.done && this.taskFilter === 'open') {
-      menu.addItem(i => i.setTitle('隐藏此已完成项').setIcon('eye-off').onClick(() => this.hideDoneNote(note, this.currentDoneScope())));
+      const hidden = this.isDoneHidden('note:' + note.id, this.currentDoneScope());
+      menu.addItem(i => i.setTitle(hidden ? '取消隐藏（Ctrl+E）' : '隐藏此已完成项（Ctrl+E）').setIcon(hidden ? 'eye' : 'eye-off').onClick(() => this.toggleDoneHidden({note, scope: this.currentDoneScope(), immediate: true})));
     }
     menu.addItem(i => i.setTitle(note.done ? '恢复为未完成' : '标为完成').setIcon(note.done ? 'rotate-ccw' : 'check').onClick(() => this.toggleMapNoteDone(note).catch(report)));
     menu.addItem(i => i.setTitle('编辑文字').setIcon('pencil').onClick(() => { const node = this.findMapNode({kind: 'note', key: note.id}); if (node) { this.mapSelect(node); this.mapEdit(); } }));
+    menu.addItem(i => i.setTitle('新建子卡片').setIcon('file-plus').onClick(() => this.createTodoUnderNote(note)));
     menu.addItem(i => i.setTitle('转为任务卡片').setIcon('file-plus-2').onClick(() => this.convertMapNote(note)));
     menu.addSeparator();
     menu.addItem(i => i.setTitle('删除节点').setIcon('trash-2').onClick(() => this.deleteMapNote(note).catch(report)));
@@ -9115,7 +10300,8 @@ const __todoViewMethods = {
   mapTaskMenu(todo, event) {
     const menu = new Menu();
     if (todo.status === 'done' && this.taskFilter === 'open') {
-      menu.addItem(i => i.setTitle('隐藏此已完成项').setIcon('eye-off').onClick(() => this.hideDoneCard(todo, this.currentDoneScope())));
+      const hidden = this.isDoneHidden(todo.path, this.currentDoneScope());
+      menu.addItem(i => i.setTitle(hidden ? '取消隐藏（Ctrl+E）' : '隐藏此已完成项（Ctrl+E）').setIcon(hidden ? 'eye' : 'eye-off').onClick(() => this.toggleDoneHidden({todo, scope: this.currentDoneScope(), immediate: true})));
       menu.addItem(i => i.setTitle('恢复为未完成').setIcon('rotate-ccw').onClick(() => this.changeTodoStatus(todo, 'todo').catch(report)));
       menu.addSeparator();
     } else if (isOpen(todo)) {
@@ -12991,6 +14177,7 @@ class LifeView extends ItemView {
   }
 
   applyNavigationState({ route = 'home', previewPath = null, previousRoute = null, dayDate = null } = {}) {
+    this.pendingHideKeys?.clear?.();
     if (route === 'home') this.homeQuoteIndex = null;
     this.route = route;
     this.query = '';
@@ -13752,6 +14939,7 @@ module.exports = class DrShiLife extends Plugin {
     this.addCommand({ id: 'collect', name: '信息收集：保存文章与网页', callback: () => this.activate('collect') });
     this.addCommand({ id: 'maxim', name: '箴言：记下一句话', callback: () => this.activate('maxim') });
     this.addCommand({ id: 'organize-images', name: '整理图片到相册文件夹', callback: () => this.organizeImages(true).catch(report) });
+    this.addCommand({ id: 'restore-snapshot', name: '从快照恢复导图节点', callback: () => new SnapshotRestoreModal(this, 'todo-map').open() });
     this.addCommand({ id: 'album', name: '打开相册与图片附件', callback: () => this.activate('album') });
     this.addCommand({ id: 'reading', name: '打开读书日记', callback: () => this.activate('reading') });
     for (const kind of ['journal', 'phd', 'love']) this.addCommand({ id: kind, name: '打开' + JOURNALS[kind].title, callback: () => this.activate(kind) });
@@ -13800,7 +14988,20 @@ module.exports = class DrShiLife extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       this.queueJournalIntegration();
       this.queueImageOrganization();
+      this.checkConflictCopies().catch(() => {});
       if (this.settings.openOnStartup) this.activate().catch(report);
+    });
+  }
+
+  async checkConflictCopies() {
+    const safety = typeof __safety !== 'undefined' ? __safety : null;
+    if (!safety?.warnConflictCopies) return [];
+    this._warnedConflicts = this._warnedConflicts || new Set();
+    const pluginDir = this.manifest?.dir || (this.app.vault.configDir + '/plugins/dr-shi-life');
+    return safety.warnConflictCopies(this.app, {
+      pluginDir,
+      notify: (m, t) => new Notice(m, t),
+      seenSet: this._warnedConflicts
     });
   }
 
@@ -14032,7 +15233,18 @@ module.exports = class DrShiLife extends Plugin {
 
   saveState() {
     clearTimeout(this.draftTimer);
-    this.saveQueue = (this.saveQueue || Promise.resolve()).catch(() => {}).then(() => this.saveData(this.settings));
+    this.saveQueue = (this.saveQueue || Promise.resolve()).catch(() => {}).then(async () => {
+      const safety = typeof __safety !== 'undefined' ? __safety : null;
+      if (safety?.safeSavePluginData) {
+        return safety.safeSavePluginData({
+          plugin: this,
+          data: this.settings,
+          notify: (m, t) => new Notice(m, t),
+          rawSave: d => this.saveData(d)
+        });
+      }
+      return this.saveData(this.settings);
+    });
     return this.saveQueue;
   }
 

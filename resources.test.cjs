@@ -5,6 +5,7 @@ const {
   ResourceData,
   RESOURCE_MAP_PATH,
   RESOURCE_MANUAL_DIR,
+  DEFAULT_GROUPS,
   safeVaultPath,
   sanitizeManualName,
   cleanResourceMap
@@ -40,16 +41,17 @@ function makeVault(initial = {}) {
   return { app: { vault }, files, folders };
 }
 
-test('load returns clean defaults when map file does not exist and throws on corrupt JSON', async () => {
+test('load rejects missing or corrupt map file and reads valid map cleanly', async () => {
   const { app, files } = makeVault();
   const data = new ResourceData(app);
+  await assert.rejects(() => data.load(), /找不到资源导图文件/);
+
+  await data.save({ root: '资源 OS', groups: DEFAULT_GROUPS, nodes: [], order: {}, collapsed: [] }, { force: true });
+  assert.ok(files.has(RESOURCE_MAP_PATH));
   const initial = await data.load();
   assert.equal(initial.root, '资源 OS');
   assert.ok(initial.groups.length >= 4);
   assert.deepEqual(initial.nodes, []);
-
-  await data.save(initial);
-  assert.ok(files.has(RESOURCE_MAP_PATH));
 
   files.get(RESOURCE_MAP_PATH).content = '{broken json';
   await assert.rejects(() => data.load(), /JSON 格式损坏/);
@@ -88,6 +90,7 @@ test('safeVaultPath and cleanResourceMap reject secrets, traversal, cycles and d
 
 test('bindManual and unbindManual update bindings safely without touching manual files', async () => {
   const { app, files } = makeVault({
+    [RESOURCE_MAP_PATH]: JSON.stringify({ root: '资源 OS', groups: DEFAULT_GROUPS, nodes: [] }),
     'Agent/3-协作/Ye/README.md': '# Ye 手册',
     '密钥/api.md': 'secret'
   });
@@ -112,6 +115,7 @@ test('bindManual and unbindManual update bindings safely without touching manual
 
 test('createManual builds sanitized non-colliding calling manual and binds node', async () => {
   const { app, files } = makeVault({
+    [RESOURCE_MAP_PATH]: JSON.stringify({ root: '资源 OS', groups: DEFAULT_GROUPS, nodes: [] }),
     [RESOURCE_MANUAL_DIR + '/Model 3.md']: '# 已有旧手册'
   });
   const data = new ResourceData(app);
@@ -147,7 +151,9 @@ test('candidateManuals prioritizes manuals and technical docs and excludes secre
 });
 
 test('ResourceData persists valid collapsed keys in 资源导图.json and drops stale ones', async () => {
-  const { app } = makeVault();
+  const { app } = makeVault({
+    [RESOURCE_MAP_PATH]: JSON.stringify({ root: '资源 OS', groups: DEFAULT_GROUPS, nodes: [] })
+  });
   const data = new ResourceData(app);
   const initial = await data.load();
   assert.equal(data.hasCollapsed, false);

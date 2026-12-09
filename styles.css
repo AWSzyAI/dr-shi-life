@@ -601,7 +601,16 @@
 .dr-life .jv-card:hover, .dr-life .jv-card:focus-within { background: var(--life-surface-soft); border-color: var(--life-olive); }
 .dr-life .jv-card.is-overdue { border-left-color: var(--jv-red); }
 .dr-life .jv-card.is-soon { border-left-color: var(--jv-amber); }
-.dr-life .jv-card.is-done { opacity: .8; }
+.dr-life .jv-card.is-done { transition: opacity .16s ease; }
+.dr-life .jv-card.is-done.is-done-week { opacity: 1; }
+.dr-life .jv-card.is-done.is-done-week .jv-card-open,
+.dr-life .jv-card.is-done.is-done-week .jv-card-open > span { color: var(--life-ink); text-decoration: line-through; text-decoration-color: var(--life-ink); }
+.dr-life .jv-card.is-done.is-done-prior { opacity: .72; }
+.dr-life .jv-card.is-done.is-done-prior .jv-card-open,
+.dr-life .jv-card.is-done.is-done-prior .jv-card-open > span { color: var(--life-muted); text-decoration: line-through; text-decoration-color: var(--life-muted); }
+.dr-life .jv-card:not(.is-mindmap):is(.is-hide-pending, .is-done-hidden) { opacity: .24; }
+.dr-life .jv-card:not(.is-mindmap):is(.is-hide-pending, .is-done-hidden) .jv-card-open,
+.dr-life .jv-card:not(.is-mindmap):is(.is-hide-pending, .is-done-hidden) .jv-card-open > span { text-decoration: line-through; }
 .dr-life .jv-card.is-dragging { opacity: .45; }
 .dr-life .jv-card-top, .dr-life .jv-card-foot { display: flex; align-items: center; gap: 10px; }
 .dr-life .jv-card-top { justify-content: space-between; margin-bottom: 8px; color: var(--life-muted); font-size: 10px; }
@@ -797,11 +806,22 @@
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note, .jv-scoped-note) button.jv-check:hover .life-icon,
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note, .jv-scoped-note) button.jv-check.is-checked .life-icon { opacity: 1; }
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note, .jv-scoped-note) button.jv-check.is-checked { border-color: var(--jv-mind-color); background: var(--jv-mind-color); opacity: .88; }
-.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done .jv-card-open > span,
-.dr-life .jv-board-page .jv-task-tree .jv-note.is-done > .jv-note-head .jv-note-text,
-.dr-life .jv-board-page .jv-task-tree .jv-note.is-done > .jv-note-head .jv-note-text a.jv-inline-link,
-.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done > .jv-mind-domain-head .jv-note-text,
-.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done > .jv-mind-domain-head .jv-note-text a.jv-inline-link { color: var(--life-muted); text-decoration: line-through; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done.is-done-week .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-week > .jv-note-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-week > .jv-note-head .jv-note-text a.jv-inline-link,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-week > .jv-mind-domain-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-week > .jv-mind-domain-head .jv-note-text a.jv-inline-link { color: var(--life-ink); text-decoration: line-through; text-decoration-color: var(--life-ink); opacity: 1; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done.is-done-prior .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-prior > .jv-note-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-prior > .jv-note-head .jv-note-text a.jv-inline-link,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-prior > .jv-mind-domain-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-prior > .jv-mind-domain-head .jv-note-text a.jv-inline-link { color: var(--life-muted); text-decoration: line-through; text-decoration-color: var(--life-muted); opacity: .72; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap:is(.is-hide-pending, .is-done-hidden) > .jv-card-row,
+.dr-life .jv-board-page .jv-task-tree .jv-note:is(.is-hide-pending, .is-done-hidden) > .jv-note-head,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note:is(.is-hide-pending, .is-done-hidden) > .jv-mind-domain-head { opacity: .24; transition: opacity .16s ease; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap:is(.is-hide-pending, .is-done-hidden) .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note:is(.is-hide-pending, .is-done-hidden) > .jv-note-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-scoped-note:is(.is-hide-pending, .is-done-hidden) > .jv-mind-domain-head .jv-note-text { text-decoration: line-through; }
 }
 
 /* Todo board, wide panes: two-sided mind map. Lines come from .jv-map-links (drawn in ui.js). */
@@ -891,9 +911,16 @@
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note) button.jv-check:hover .life-icon { opacity: 1; }
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note) button.jv-check.is-checked { opacity: .88; background: color-mix(in srgb, var(--jv-mind-color) 85%, transparent); color: #1d2620; }
 .dr-life .jv-board-page .jv-task-tree :is(.jv-card.is-mindmap, .jv-note) button.jv-check.is-checked .life-icon { opacity: 1; }
-.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done .jv-card-open > span,
-.dr-life .jv-board-page .jv-task-tree .jv-note.is-done > .jv-note-head .jv-note-text,
-.dr-life .jv-board-page .jv-task-tree .jv-note.is-done > .jv-note-head .jv-note-text a.jv-inline-link { color: var(--life-muted); text-decoration: line-through; opacity: .85; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done.is-done-week .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-week > .jv-note-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-week > .jv-note-head .jv-note-text a.jv-inline-link { color: var(--life-ink); text-decoration: line-through; text-decoration-color: var(--life-ink); opacity: 1; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap.is-done.is-done-prior .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-prior > .jv-note-head .jv-note-text,
+.dr-life .jv-board-page .jv-task-tree .jv-note.is-done.is-done-prior > .jv-note-head .jv-note-text a.jv-inline-link { color: var(--life-muted); text-decoration: line-through; text-decoration-color: var(--life-muted); opacity: .72; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap:is(.is-hide-pending, .is-done-hidden) > .jv-card-row,
+.dr-life .jv-board-page .jv-task-tree .jv-note:is(.is-hide-pending, .is-done-hidden) > .jv-note-head { opacity: .24; transition: opacity .16s ease; }
+.dr-life .jv-board-page .jv-task-tree .jv-card.is-mindmap:is(.is-hide-pending, .is-done-hidden) .jv-card-open > span,
+.dr-life .jv-board-page .jv-task-tree .jv-note:is(.is-hide-pending, .is-done-hidden) > .jv-note-head .jv-note-text { text-decoration: line-through; }
 /* XMind-style controls: fold circle on the outgoing connector, selection ring, add buttons, inline editor. */
 .dr-life .jv-board-page .jv-task-tree .jv-mind-domain-head { position: relative; }
 .dr-life .jv-board-page .jv-task-tree :is(button.jv-map-fold, button.jv-col-toggle, button.jv-node-fold) { position: absolute; top: 50%; left: calc(100% + 4px); z-index: 3; display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; min-width: 17px; min-height: 17px; margin: -8.5px 0 0; padding: 0; border: 1.5px solid var(--jv-mind-color); border-radius: 50%; background: var(--life-surface); box-shadow: none; color: var(--jv-mind-ink); font-size: 9px; font-weight: 700; line-height: 1; opacity: 0; transition: opacity .12s; }
@@ -1419,11 +1446,13 @@
 .dr-life .jv-done-slot { flex: 0 0 auto; display: inline-flex; align-items: center; }
 .dr-life .jv-done-slot:empty { display: none; }
 .dr-life .jv-done-ctrl { position: relative; display: inline-flex; align-items: center; gap: 6px; }
-.dr-life button.jv-done-trigger, .dr-life button.jv-done-reset { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; height: 26px; padding: 0 9px; border: 1px solid var(--life-line); border-radius: 7px; background: var(--life-surface); box-shadow: none; color: var(--life-muted); font-size: 12px; font-weight: 450; white-space: nowrap; cursor: pointer; transition: border-color .14s, color .14s, background .14s; }
-.dr-life button.jv-done-trigger:hover { border-color: color-mix(in srgb, var(--life-ink) 26%, transparent); color: var(--life-ink); background: var(--life-surface-soft); }
+.dr-life button.jv-done-trigger, .dr-life button.jv-done-reset, .dr-life button.jv-done-restore-inline { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; height: 26px; padding: 0 9px; border: 1px solid var(--life-line); border-radius: 7px; background: var(--life-surface); box-shadow: none; color: var(--life-muted); font-size: 12px; font-weight: 450; white-space: nowrap; cursor: pointer; transition: border-color .14s, color .14s, background .14s; }
+.dr-life button.jv-done-trigger:hover, .dr-life button.jv-done-restore-inline:hover { border-color: color-mix(in srgb, var(--life-ink) 26%, transparent); color: var(--life-ink); background: var(--life-surface-soft); }
+.dr-life button.jv-done-trigger.is-active { border-color: color-mix(in srgb, var(--life-ink) 36%, transparent); color: var(--life-ink); background: var(--life-surface-soft); font-weight: 550; }
 .dr-life button.jv-done-reset { border-color: color-mix(in srgb, var(--life-olive) 48%, var(--life-line)); background: var(--life-olive-soft); color: var(--life-green); font-weight: 500; }
-.dr-life button.jv-done-reset:hover { border-color: var(--life-green); background: color-mix(in srgb, var(--life-olive) 22%, var(--life-surface)); }
-.dr-life :is(button.jv-done-trigger, button.jv-done-reset, button.jv-done-restore) .life-icon { width: 13px; height: 13px; }
+.dr-life button.jv-done-reset.is-idle { border-color: var(--life-line); background: var(--life-surface); color: var(--life-muted); font-weight: 450; }
+.dr-life button.jv-done-reset:hover { border-color: var(--life-green); background: color-mix(in srgb, var(--life-olive) 22%, var(--life-surface)); color: var(--life-green); }
+.dr-life :is(button.jv-done-trigger, button.jv-done-reset, button.jv-done-restore, button.jv-done-restore-inline) .life-icon { width: 13px; height: 13px; }
 .dr-life .jv-done-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 45; display: flex; flex-direction: column; gap: 9px; min-width: 248px; padding: 10px; border: 1px solid var(--life-line); border-radius: 12px; background: var(--life-surface); box-shadow: 0 12px 32px rgba(0,0,0,.16); }
 .dr-life .jv-done-popover[hidden] { display: none; }
 .dr-life .jv-done-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
@@ -1449,8 +1478,12 @@
   .dr-life .jv-board-page .jv-task-tree .jv-scoped-note > .jv-mind-domain-head button.jv-check:hover .life-icon,
   .dr-life .jv-board-page .jv-task-tree .jv-scoped-note > .jv-mind-domain-head button.jv-check.is-checked .life-icon { opacity: 1; }
   .dr-life .jv-board-page .jv-task-tree .jv-scoped-note > .jv-mind-domain-head button.jv-check.is-checked { opacity: 1; background: var(--jv-mind-color); }
-  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done > .jv-mind-domain-head .jv-note-text,
-  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done > .jv-mind-domain-head .jv-note-text a.jv-inline-link { text-decoration: line-through; opacity: .68; }
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-week > .jv-mind-domain-head .jv-note-text,
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-week > .jv-mind-domain-head .jv-note-text a.jv-inline-link { color: #1d2620; text-decoration: line-through; text-decoration-color: #1d2620; opacity: 1; }
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-prior > .jv-mind-domain-head .jv-note-text,
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note.is-done.is-done-prior > .jv-mind-domain-head .jv-note-text a.jv-inline-link { color: var(--life-muted); text-decoration: line-through; text-decoration-color: var(--life-muted); opacity: .72; }
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note:is(.is-hide-pending, .is-done-hidden) > .jv-mind-domain-head { opacity: .24; transition: opacity .16s ease; }
+  .dr-life .jv-board-page .jv-task-tree .jv-scoped-note:is(.is-hide-pending, .is-done-hidden) > .jv-mind-domain-head .jv-note-text { text-decoration: line-through; }
   .dr-life .jv-board-page .jv-task-tree .jv-scoped-note > .jv-mind-domain-head button.jv-note-convert { position: absolute; top: -9px; right: -9px; width: 22px; height: 22px; min-height: 22px; border: 1px solid var(--life-line); border-radius: 50%; background: var(--life-surface); }
   .dr-life .jv-board-page .jv-task-tree .jv-map-side.is-left .jv-scoped-note > .jv-mind-domain-head button.jv-note-convert { right: auto; left: -9px; }
   .dr-life .jv-board-page .jv-task-tree .jv-scoped-note > .jv-mind-domain-head:hover:not(.is-selected) button.jv-note-convert { opacity: .9; }
@@ -1651,3 +1684,14 @@ a.jv-inline-link.is-url::after { content: " ↗"; font-size: .78em; opacity: .72
 .dr-life .life-timeline-event .jv-canvas-dot { position: absolute; top: 9px; right: 10px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: var(--life-green); opacity: .72; }
 .dr-life .life-timeline-event .jv-canvas-dot:hover { opacity: 1; background: color-mix(in srgb, var(--life-olive) 16%, transparent); }
 .dr-life .life-timeline-event .jv-canvas-dot .life-icon { width: 12px; height: 12px; }
+
+/* Snapshot restore modal */
+.dr-life.jv-snapshot-modal .jv-snapshot-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.dr-life.jv-snapshot-modal button.jv-snapshot-tab { min-height: 28px; height: 28px; padding: 0 10px; border: 1px solid var(--life-line); border-radius: 7px; background: var(--life-surface-soft); box-shadow: none; color: var(--life-muted); font-size: 12px; cursor: pointer; }
+.dr-life.jv-snapshot-modal button.jv-snapshot-tab:hover { color: var(--life-ink); border-color: color-mix(in srgb, var(--life-ink) 26%, transparent); }
+.dr-life.jv-snapshot-modal button.jv-snapshot-tab.is-active { border-color: var(--life-olive); background: var(--life-olive-soft); color: var(--life-green); font-weight: 600; }
+.dr-life.jv-snapshot-modal .jv-snapshot-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; padding-right: 2px; }
+.dr-life.jv-snapshot-modal .jv-snapshot-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--life-line); border-radius: 8px; background: var(--life-surface); }
+.dr-life.jv-snapshot-modal .jv-snapshot-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dr-life.jv-snapshot-modal .jv-snapshot-time { color: var(--life-ink); font-size: 13px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.dr-life.jv-snapshot-modal .jv-snapshot-meta { color: var(--life-muted); font-size: 11.5px; }

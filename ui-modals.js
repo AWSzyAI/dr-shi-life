@@ -678,8 +678,12 @@ class TodoDetailModal extends Modal {
     if (t.status !== 'doing' && isOpen(t)) btn(act, '开始', set('doing'), 'jv-btn', 'play');
     if (isOpen(t)) btn(act, '完成', set('done'), 'jv-btn is-primary', 'check');
     else btn(act, '重新打开', set('todo'), 'jv-btn', 'rotate-ccw');
-    if (t.status === 'done' && this.view.taskFilter === 'open' && this.view.isRetainedDone?.(t, this.view.currentDoneScope?.())) {
-      btn(act, '从看板隐藏', () => { this.view.hideDoneCard(t, this.view.currentDoneScope()); this.close(); }, 'jv-btn is-quiet', 'eye-off');
+    if (t.status === 'done' && this.view.taskFilter === 'open') {
+      const hidden = this.view.isDoneHidden?.(t.path, this.view.currentDoneScope?.());
+      btn(act, hidden ? '取消隐藏' : '从看板隐藏', () => {
+        this.view.toggleDoneHidden?.({todo: t, scope: this.view.currentDoneScope(), immediate: true});
+        this.close();
+      }, 'jv-btn is-quiet', hidden ? 'eye' : 'eye-off');
     }
     if (t.status !== 'archived') btn(act, '归档', set('archived'), 'jv-btn is-quiet', 'archive');
     const canvasGroup = el(act, 'div', 'jv-btn-split');
@@ -825,17 +829,23 @@ class TodoCreateModal extends Modal {
       e.preventDefault();
       if (submit.disabled) return;
       submit.disabled = true; err.textContent = '';
+      this.view.todoMutating = true;
+      clearTimeout(this.view.refreshTimer);
       try {
         const payload = {title: title.value, category: cat.value, summary: summary.value, due: due.value, detail: detail.value};
         if (win.value.trim()) payload.window = win.value.trim();
         const file = await this.view.plugin.todos.create(payload);
+        this.view.plugin.todos.invalidate?.(file?.path);
         new Notice('已建卡：' + cat.value);
-        await this.preset.onCreated?.(file);
+        await this.preset.onCreated?.(file, cat.value);
         this.close();
         await this.view.refresh(['todos']);
       } catch (x) {
         submit.disabled = false;
         err.textContent = x.message;
+      } finally {
+        this.view.todoMutating = false;
+        this.view.pendingRefresh = false;
       }
     });
     setTimeout(() => title.focus(), 30);
@@ -1131,6 +1141,96 @@ class IdeaCreateModal extends Modal {
       }
     });
     setTimeout(() => title.focus(), 30);
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class SnapshotRestoreModal extends Modal {
+  constructor(plugin, initialStore = 'todo-map') {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.storeId = initialStore;
+  }
+  onOpen() {
+    const c = this.contentEl;
+    this.modalEl.classList.add('jv-modal-shell');
+    c.classList.add('dr-life', 'jv-modal', 'jv-snapshot-modal');
+    el(c, 'h2', 'jv-modal-title', '从快照恢复导图节点');
+    const safety = typeof __safety !== 'undefined' ? __safety : null;
+    if (!safety) {
+      el(c, 'p', 'jv-muted', '当前环境不支持本地快照恢复。');
+      return;
+    }
+    const stores = Object.values(safety.STORE_CONFIGS);
+    const tabs = el(c, 'div', 'jv-snapshot-tabs');
+    const listWrap = el(c, 'div', 'jv-snapshot-list');
+    const errEl = el(c, 'div', 'jv-error'); errEl.setAttribute('role', 'alert');
+
+    const drawList = () => {
+      errEl.textContent = '';
+      listWrap.empty();
+      for (const b of tabs.querySelectorAll('button')) {
+        const active = b.dataset.store === this.storeId;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+      const items = safety.listSnapshots(this.storeId, { limit: 20 });
+      if (!items.length) {
+        el(listWrap, 'p', 'jv-muted', '该数据源暂无可用快照。');
+        return;
+      }
+      for (const item of items) {
+        const row = el(listWrap, 'div', 'jv-snapshot-row');
+        const info = el(row, 'div', 'jv-snapshot-info');
+        el(info, 'span', 'jv-snapshot-time', item.displayTime);
+        el(info, 'span', 'jv-snapshot-meta', `${item.count} ${item.unit} · ${item.source}`);
+        let armed = false;
+        const restoreBtn = btn(row, '恢复', async () => {
+          if (!armed) {
+            armed = true;
+            restoreBtn.textContent = '确认恢复';
+            restoreBtn.classList.add('is-primary');
+            return;
+          }
+          restoreBtn.disabled = true;
+          errEl.textContent = '';
+          try {
+            await safety.restoreSnapshot({
+              app: this.app,
+              plugin: this.plugin,
+              storeId: this.storeId,
+              filePath: item.filePath,
+              notify: (m, t) => new Notice(m, t)
+            });
+            const scopeMap = {
+              'todo-map': ['todos', 'todoNotes'],
+              'resource-map': ['resources'],
+              'idea-map': ['ideas'],
+              'idea-nodes': ['ideas'],
+              kgraph: ['kgraph'],
+              'plugin-data': 'all'
+            };
+            const scopes = scopeMap[this.storeId] || 'all';
+            for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) {
+              await leaf.view?.refresh?.(scopes);
+            }
+            this.close();
+          } catch (err) {
+            armed = false;
+            restoreBtn.disabled = false;
+            restoreBtn.textContent = '恢复';
+            restoreBtn.classList.remove('is-primary');
+            errEl.textContent = err?.message || String(err);
+          }
+        }, 'jv-btn is-quiet');
+      }
+    };
+
+    for (const s of stores) {
+      const tab = btn(tabs, s.label, () => { this.storeId = s.id; drawList(); }, 'jv-snapshot-tab');
+      tab.dataset.store = s.id;
+    }
+    drawList();
   }
   onClose() { this.contentEl.empty(); }
 }

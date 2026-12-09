@@ -21,6 +21,7 @@ function readUiBundle(dir = __dirname) {
 
 function buildBundle(dir = __dirname) {
   const modules = [
+    ['__safety', 'safety.js'],
     ['__lifeData', 'data.js'],
     ['__todoData', 'todos.js'],
     ['__resourceData', 'resources.js'],

@@ -1,5 +1,7 @@
 'use strict';
 
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
+
 // 选题库 / 想法库：读取并维护 Agent/3-协作/想法库/知识节点.json 与 卡片/ID-*.md，
 // 导图里的临时脑暴文字节点与手动排序独立存于 Agent/3-协作/想法库/导图节点.json。
 const IDEA_ROOT = 'Agent/3-协作/想法库';
@@ -266,10 +268,21 @@ class IdeaData {
     const vault = this.app.vault;
     let rawNodes = null;
     const nodesFile = vault.getAbstractFileByPath(this.nodesPath);
+    let nodesText = null;
     if (nodesFile && 'extension' in nodesFile) {
-      try { rawNodes = JSON.parse(await vault.read(nodesFile)); }
-      catch (err) { throw new Error(`选题库知识节点 JSON 格式损坏（${this.nodesPath}）：${err.message}`); }
+      nodesText = await vault.read(nodesFile);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.nodesPath)) {
+      nodesText = await vault.adapter.read(this.nodesPath);
+    } else {
+      this.nodesLoadError = `找不到选题库知识节点文件（${this.nodesPath}），已拒绝默认为空。`;
+      throw new Error(this.nodesLoadError);
     }
+    try { rawNodes = JSON.parse(nodesText); }
+    catch (err) {
+      this.nodesLoadError = `选题库知识节点 JSON 格式损坏（${this.nodesPath}）：${err.message}`;
+      throw new Error(this.nodesLoadError);
+    }
+    this.nodesLoadError = null;
     const tree = cleanKnowledgeNodes(rawNodes);
 
     const files = (vault.getMarkdownFiles?.() || []).filter(f => safeIdeaCardPath(f.path));
@@ -292,10 +305,21 @@ class IdeaData {
     let rawMeta = null;
     this.hasCollapsed = false;
     const metaFile = vault.getAbstractFileByPath(this.mapPath);
+    let metaText = null;
     if (metaFile && 'extension' in metaFile) {
-      try { rawMeta = JSON.parse(await vault.read(metaFile)); }
-      catch (_) { rawMeta = null; }
+      metaText = await vault.read(metaFile);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.mapPath)) {
+      metaText = await vault.adapter.read(this.mapPath);
+    } else {
+      this.mapLoadError = `找不到选题库导图节点文件（${this.mapPath}），已拒绝默认为空。`;
+      throw new Error(this.mapLoadError);
     }
+    try { rawMeta = JSON.parse(metaText); }
+    catch (err) {
+      this.mapLoadError = `选题库导图节点 JSON 格式损坏（${this.mapPath}）：${err.message}`;
+      throw new Error(this.mapLoadError);
+    }
+    this.mapLoadError = null;
     this.hasCollapsed = Boolean(rawMeta && Array.isArray(rawMeta.collapsed));
     const meta = cleanIdeaMapMeta(rawMeta);
     return {
@@ -311,20 +335,30 @@ class IdeaData {
     };
   }
 
-  async saveKnowledgeNodes(state) {
+  async saveKnowledgeNodes(state, opts = {}) {
+    if (this.nodesLoadError && !opts.force) {
+      throw new Error(`选题库知识节点上次读取失败（${this.nodesLoadError}），已拒绝写入。`);
+    }
     const clean = cleanKnowledgeNodes(state);
     const payload = JSON.stringify({ version: clean.version, author: clean.author, nodes: clean.nodes }, null, 2) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.nodesPath);
-    if (existing && 'extension' in existing) await vault.modify(existing, payload);
-    else {
-      await this.ensureFolder(this.nodesPath.split('/').slice(0, -1).join('/'));
-      await vault.create(this.nodesPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'idea-nodes',
+      vaultPath: this.nodesPath,
+      payload,
+      countFn: __safetyRef.countIdeaKnowledgeNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.nodesLoadError = null;
     return clean;
   }
 
-  async saveMapMeta({ notes = [], order = {}, colors = {}, collapsed = [] }) {
+  async saveMapMeta({ notes = [], order = {}, colors = {}, collapsed = [] }, opts = {}) {
+    if (this.mapLoadError && !opts.force) {
+      throw new Error(`选题库导图节点上次读取失败（${this.mapLoadError}），已拒绝写入。`);
+    }
     const clean = cleanIdeaMapMeta({ nodes: notes, order, colors, collapsed });
     const payload = JSON.stringify({
       about: '选题库导图里的脑暴文字节点、同级手动顺序、分支颜色与折叠状态（主知识结构存于 知识节点.json，正式选题卡存于 卡片/）。',
@@ -333,13 +367,17 @@ class IdeaData {
       colors: clean.colors,
       collapsed: clean.collapsed
     }, null, 1) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.mapPath);
-    if (existing && 'extension' in existing) await vault.modify(existing, payload);
-    else {
-      await this.ensureFolder(this.mapPath.split('/').slice(0, -1).join('/'));
-      await vault.create(this.mapPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'idea-map',
+      vaultPath: this.mapPath,
+      payload,
+      countFn: __safetyRef.countIdeaMapNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.mapLoadError = null;
     this.hasCollapsed = true;
     return clean;
   }

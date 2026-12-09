@@ -1,5 +1,7 @@
 'use strict';
 
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
+
 // 资源导图：与待办解耦，独立管理存量资源与调用手册绑定。
 const RESOURCE_MAP_PATH = '4-Resources/手册/资源导图.json';
 const RESOURCE_MANUAL_DIR = '4-Resources/手册/资源';
@@ -204,36 +206,50 @@ class ResourceData {
 
   async load() {
     this.hasCollapsed = false;
-    const file = this.app.vault.getAbstractFileByPath(this.mapPath);
-    if (!file || !('extension' in file)) {
-      return cleanResourceMap({ root: DEFAULT_ROOT, groups: DEFAULT_GROUPS, nodes: [], order: {}, collapsed: [] });
+    const vault = this.app.vault;
+    const file = vault.getAbstractFileByPath(this.mapPath);
+    let raw = null;
+    if (file && 'extension' in file) {
+      raw = await vault.read(file);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.mapPath)) {
+      raw = await vault.adapter.read(this.mapPath);
+    } else {
+      this.loadError = `找不到资源导图文件（${this.mapPath}），已拒绝默认为空。`;
+      throw new Error(this.loadError);
     }
-    const raw = await this.app.vault.read(file);
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error(`资源导图文件 JSON 格式损坏（${this.mapPath}）：${err.message}`);
+      this.loadError = `资源导图文件 JSON 格式损坏（${this.mapPath}）：${err.message}`;
+      throw new Error(this.loadError);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error(`资源导图文件内容无效（${this.mapPath}）。`);
+      this.loadError = `资源导图文件内容无效（${this.mapPath}）。`;
+      throw new Error(this.loadError);
     }
+    this.loadError = null;
     this.hasCollapsed = Array.isArray(parsed.collapsed);
     return cleanResourceMap(parsed);
   }
 
-  async save(state) {
+  async save(state, opts = {}) {
+    if (this.loadError && !opts.force) {
+      throw new Error(`资源导图上次读取失败（${this.loadError}），已拒绝写入。`);
+    }
     const clean = cleanResourceMap(state);
     const payload = JSON.stringify(clean, null, 1) + '\n';
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.mapPath);
-    if (existing && 'extension' in existing) {
-      await vault.modify(existing, payload);
-    } else {
-      const dir = this.mapPath.split('/').slice(0, -1).join('/');
-      if (dir) await this.ensureFolder(dir);
-      await vault.create(this.mapPath, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'resource-map',
+      vaultPath: this.mapPath,
+      payload,
+      countFn: __safetyRef.countResourceNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
+    this.loadError = null;
     this.hasCollapsed = true;
     return clean;
   }

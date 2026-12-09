@@ -221,6 +221,7 @@ const DEFAULT_FILES = {
       { id: 'K2', parent: 'K0', title: '智能与模型', question: '', model: '', gap: '' }
     ]
   }),
+  [ideaMod.IDEA_MAP_PATH]: JSON.stringify({ nodes: [], order: {}, colors: {} }),
   [`${ideaMod.IDEA_CARDS_DIR}/ID-01.md`]: '---\ntype: "idea"\nid: "ID-01"\ntitle: "旋转波与信息整合"\nstage: "prototype"\nactivity: "active"\nuser_priority: "unset"\nsuggested_priority: "P1"\nprimary_branch: "K11"\nnext_step: "检验跨脑区延迟"\n---\n\n# 旋转波与信息整合\n\n## 问题与价值\n\n慢波如何组织计算。\n',
   [`${ideaMod.IDEA_CARDS_DIR}/ID-02.md`]: '---\ntype: "idea"\nid: "ID-02"\ntitle: "小样本记忆索引"\nstage: "seed"\nactivity: "candidate"\nuser_priority: "P0"\nsuggested_priority: "P2"\nprimary_branch: "K2"\n---\n\n# 小样本记忆索引\n',
   [`${ideaMod.IDEA_CARDS_DIR}/ID-03.md`]: '---\ntype: "idea"\nid: "ID-03"\ntitle: "未归类火花"\nstage: "seed"\nactivity: "candidate"\nuser_priority: "unset"\nsuggested_priority: "unset"\nprimary_branch: "K0"\n---\n\n# 未归类火花\n'
@@ -598,7 +599,7 @@ test('SnC and Blux scoped mindmaps support Enter to create first-level sibling n
   assert.deepEqual(env.errors, []);
 });
 
-test('completed todos stay visible with strikethrough by configurable window/cutoff, reset independently per board, and support right-click single hide', async () => {
+test('completed todos use 4 visual states (open, week black-strike, prior gray-strike, manual hidden) with weekly report boundary independent per board', async () => {
   const env = makeEnv(DEFAULT_FILES);
   const fmtOffset = deltaDays => {
     const d = new Date();
@@ -617,58 +618,45 @@ test('completed todos stay visible with strikethrough by configurable window/cut
   env.plugin.todos.list = async () => list;
   env.plugin.todos.setStatus = async () => {};
 
-  // 1) Default 7-day window on SnC: shows open + 2-day done (strikethrough), hides 9-day & 20-day done
+  // 1) All non-hidden done cards stay visible (never auto-hidden); before first report reset they are week (black strike)
   env.view.route = 'todo-snc';
   await env.view.refresh();
   const sncTitles = () => env.root.querySelectorAll('.jv-scoped-tree .jv-card-open').map(n => n.textContent);
   const cardByPath = p => env.root.querySelectorAll('.jv-scoped-tree .jv-card').find(n => n.dataset.todoPath === p);
-  assert.deepEqual(sncTitles().sort(), ['本周完成项', '进行中任务']);
-  assert.ok(cardByPath('SnC/待办/课题与任务/本周完成.md').classList.contains('is-done'));
-  assert.ok(cardByPath('SnC/待办/课题与任务/本周完成.md').querySelector('.jv-check.is-checked'));
-  assert.ok(env.root.querySelector('.jv-done-reset').textContent.includes('已汇报 · 1'));
+  assert.deepEqual(sncTitles().sort(), ['九天前完成项', '二十天前完成项', '本周完成项', '进行中任务']);
+  assert.ok(cardByPath('SnC/待办/课题与任务/本周完成.md').classList.contains('is-done-week'));
+  assert.ok(env.root.querySelector('.jv-done-reset').textContent.includes('已完成组会汇报 · 3'));
 
-  // 2) Switch SnC to 10-day window -> 9-day done card appears, 20-day still hidden
-  await env.root.querySelector('.jv-done-trigger').fire('click');
-  const opt10 = env.root.querySelectorAll('.jv-done-opt').find(b => b.textContent === '近 10 天');
-  await opt10.fire('click');
-  assert.deepEqual(sncTitles().sort(), ['九天前完成项', '本周完成项', '进行中任务']);
-  assert.ok(env.root.querySelector('.jv-done-reset').textContent.includes('已汇报 · 2'));
-
-  // 3) Right-click on single completed card -> 隐藏此已完成项 hides ONLY that card
+  // 2) Right-click on single completed card -> 隐藏此已完成项（Ctrl+E） hides ONLY that card
   const nineDayCard = cardByPath('SnC/待办/学习与交流/九天前完成.md');
   await nineDayCard.fire('contextmenu');
   const menu = env.openedMenus.at(-1);
-  const hideItem = menu.items.find(i => i.title === '隐藏此已完成项');
-  assert.ok(hideItem, 'right-click menu on retained done card must offer 隐藏此已完成项');
+  const hideItem = menu.items.find(i => i.title.includes('隐藏此已完成项'));
+  assert.ok(hideItem, 'right-click menu on done card must offer single-item hide');
   hideItem.cb();
-  assert.deepEqual(sncTitles().sort(), ['本周完成项', '进行中任务']);
-
-  // 4) Custom cutoff date picker: open popover and set cutoff to 20 days ago -> shows 20-day done item too
-  await env.root.querySelector('.jv-done-trigger').fire('click');
-  const dateInput = env.root.querySelector('.jv-done-date');
-  dateInput.value = d20;
-  await dateInput.fire('change');
   assert.deepEqual(sncTitles().sort(), ['二十天前完成项', '本周完成项', '进行中任务']);
 
-  // 5) Monday report reset on SnC: hides ALL currently shown completed items on SnC, WITHOUT affecting Blux!
+  // 3) Clicking 已完成组会汇报 on SnC flips current SnC done items from black (is-done-week) to gray (is-done-prior), keeping them visible, WITHOUT affecting Blux!
   await env.root.querySelector('.jv-done-reset').fire('click');
-  assert.deepEqual(sncTitles(), ['进行中任务']);
-  assert.equal(env.root.querySelector('.jv-done-reset'), undefined);
+  assert.deepEqual(sncTitles().sort(), ['二十天前完成项', '本周完成项', '进行中任务']);
+  assert.ok(cardByPath('SnC/待办/课题与任务/本周完成.md').classList.contains('is-done-prior'));
+  assert.ok(cardByPath('SnC/待办/行政/二十天前完成.md').classList.contains('is-done-prior'));
+  assert.equal(env.root.querySelector('.jv-done-reset').textContent, '已完成组会汇报');
 
-  // Switch to Blux (Wednesday report): Blux completed card is STILL retained independently!
+  // Switch to Blux: Blux completed card is STILL week (black strike) independently!
   env.view.navigate('todo-blux');
-  const bluxTitles = () => env.root.querySelectorAll('.jv-scoped-tree .jv-card-open').map(n => n.textContent);
-  assert.deepEqual(bluxTitles().sort(), ['Blux周三汇报项', 'Blux进行中']);
+  const bluxCard = env.root.querySelectorAll('.jv-scoped-tree .jv-card').find(n => n.dataset.todoPath === '待办/Blux/公司与战略/周三汇报项.md');
+  assert.ok(bluxCard && bluxCard.classList.contains('is-done-week'));
 
-  // 6) Back on SnC: checking a new task AFTER reset keeps the newly completed task visible with strikethrough!
+  // 4) Back on SnC: checking a new task AFTER reset renders it as week (black strike) while old ones remain prior (gray strike)!
   env.view.navigate('todo-snc');
   const openCheck = cardByPath('SnC/待办/课题与任务/进行中.md').querySelector('.jv-check');
   await openCheck.fire('click');
-  assert.deepEqual(sncTitles(), ['进行中任务']);
-  assert.ok(cardByPath('SnC/待办/课题与任务/进行中.md').classList.contains('is-done'));
-  assert.ok(env.root.querySelector('.jv-done-reset').textContent.includes('已汇报 · 1'));
+  assert.ok(cardByPath('SnC/待办/课题与任务/进行中.md').classList.contains('is-done-week'));
+  assert.ok(cardByPath('SnC/待办/课题与任务/本周完成.md').classList.contains('is-done-prior'));
+  assert.ok(env.root.querySelector('.jv-done-reset').textContent.includes('已完成组会汇报 · 1'));
 
-  // 7) Clicking checked circle un-completes back to todo
+  // 5) Clicking checked circle un-completes back to todo (open)
   await cardByPath('SnC/待办/课题与任务/进行中.md').querySelector('.jv-check.is-checked').fire('click');
   assert.equal(env.view.todos.find(t => t.path === 'SnC/待办/课题与任务/进行中.md').status, 'todo');
   assert.deepEqual(env.errors, []);

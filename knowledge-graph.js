@@ -1,5 +1,7 @@
 'use strict';
 
+const __safetyRef = typeof __safety !== 'undefined' ? __safety : require('./safety.js');
+
 // 知识图谱与 Neuroscience CI 数据层：仅读取 知识库/图谱/graph.json，避免全库扫描。
 const KGRAPH_PATH = '知识库/图谱/graph.json';
 const KGRAPH_CANVAS_DEFAULT = 'Excalidraw/知识图谱总画布.excalidraw.md';
@@ -335,33 +337,47 @@ class KnowledgeGraphData {
   async load() {
     const vault = this.app.vault;
     const f = vault.getAbstractFileByPath(this.path);
-    if (!f || !('extension' in f)) {
-      return normalizeGraph({ domains: [], nodes: [], edges: [] });
+    let text = null;
+    if (f && 'extension' in f) {
+      text = await vault.read(f);
+    } else if (vault.adapter?.exists && await vault.adapter.exists(this.path)) {
+      text = await vault.adapter.read(this.path);
+    } else {
+      this.loadError = `找不到知识图谱文件（${this.path}），已拒绝默认为空。`;
+      throw new Error(this.loadError);
     }
     let raw;
     try {
-      raw = JSON.parse(await vault.read(f));
+      raw = JSON.parse(text);
     } catch (err) {
-      throw new Error(`知识图谱 JSON 格式损坏（${this.path}）：${err.message}`);
+      this.loadError = `知识图谱 JSON 格式损坏（${this.path}）：${err.message}`;
+      throw new Error(this.loadError);
     }
+    this.loadError = null;
     this._diskHasCanvas = Boolean(validKgCanvasPath(raw?.canvas));
     this._cache = normalizeGraph(raw);
     return this._cache;
   }
 
-  async save(state) {
+  async save(state, opts = {}) {
+    if (this.loadError && !opts.force) {
+      throw new Error(`知识图谱上次读取失败（${this.loadError}），已拒绝写入。`);
+    }
     const now = new Date().toISOString().slice(0, 10);
     state.updated = now;
     const payload = serializeGraph(state);
-    const vault = this.app.vault;
-    const existing = vault.getAbstractFileByPath(this.path);
-    if (existing && 'extension' in existing) {
-      await vault.modify(existing, payload);
-    } else {
-      await this.ensureFolder(this.path.split('/').slice(0, -1).join('/'));
-      await vault.create(this.path, payload);
-    }
+    await __safetyRef.safeWriteJson({
+      app: this.app,
+      storeId: 'kgraph',
+      vaultPath: this.path,
+      payload,
+      countFn: __safetyRef.countKGraphNodes,
+      force: Boolean(opts.force),
+      notify: opts.notify,
+      snapshotDir: opts.snapshotDir
+    });
     const next = normalizeGraph(JSON.parse(payload));
+    this.loadError = null;
     this._diskHasCanvas = true;
     this._cache = next;
     return next;

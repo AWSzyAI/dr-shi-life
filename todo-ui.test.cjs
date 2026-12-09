@@ -189,6 +189,7 @@ test('every detailed task card shows a real countdown or an explicit undated sta
 });
 test('todo board uses a single-direction tree with collapsible categories', async () => {
  const s = setup([todo({title: '未完成任务'}), todo({path: 'done.md', title: '已完成任务', status: 'done'})]);
+ s.plugin.settings = { doneRetention: { scopes: { all: { mode: 'manual', days: 7, cutoff: '', resetAt: 0, hidden: ['done.md'] } }, doneAt: {} } };
  s.view.render();
  assert.equal(s.root.querySelector('.jv-tree-root').textContent, '待办1 项');
  assert.equal(s.root.querySelectorAll('.jv-mindmap-side').length, 0);
@@ -230,15 +231,14 @@ test('domain collapse survives rerender and expands again', async () => {
  assert.equal(s.root.querySelector('.jv-mind-domain').classList.contains('is-collapsed'), false);
  assert.equal(s.root.querySelector('.jv-mind-domain-toggle').getAttribute('aria-expanded'), 'true');
 });
-test('completion updates all tree counts and removes empty domains', async () => {
+test('completion updates all tree counts and deletion removes empty domains', async () => {
  const s = setup([todo({path:'a.md'}),todo({path:'b.md'}),todo({path:'c.md',category:'生活',domain:'life'})]);
- s.plugin.settings = { doneRetention: { scopes: { all: { mode: 'none' } }, doneAt: {} } };
  s.view.render();
  await cardFor(s.root,'a.md').querySelector('.jv-check').fire('click');
- assert.equal(s.root.querySelector('.jv-tree-count').textContent,'2 项');
- assert.equal(column(s.root,'Blux').querySelector('.jv-col-count').textContent,'1');
- assert.equal(column(s.root,'Blux').closest('.jv-mind-domain').querySelector('.jv-mind-domain-count').textContent,'1');
- await cardFor(s.root,'b.md').querySelector('.jv-check').fire('click');
+ assert.equal(s.root.querySelector('.jv-tree-count').textContent,'2 待办 · 1 已完成');
+ assert.ok(cardFor(s.root,'a.md').classList.contains('is-done-week'));
+ await s.view.deleteTodo(s.view.todos.find(t=>t.path==='a.md'));
+ await s.view.deleteTodo(s.view.todos.find(t=>t.path==='b.md'));
  assert.equal(s.root.querySelector('.jv-tree-count').textContent,'1 项');
  assert.equal(s.root.querySelectorAll('.jv-mind-domain').length,1);
  await s.view.deleteTodo(s.view.todos.find(t=>t.path==='c.md'));
@@ -253,6 +253,7 @@ test('task tree preserves native vertical wheel scrolling', async () => {
 });
 test('empty filtered columns collapse instead of occupying the board', () => {
  const s = setup([todo({path: 'open.md', title: 'Open'}), todo({path: 'done.md', title: 'Done', category: '生活', domain: 'life', status: 'done'})]);
+ s.plugin.settings = { doneRetention: { scopes: { all: { mode: 'manual', days: 7, cutoff: '', resetAt: 0, hidden: ['done.md'] } }, doneAt: {} } };
  s.view.render();
  assert.ok(column(s.root, 'Blux'));
  assert.equal(column(s.root, '生活'), undefined);
@@ -338,11 +339,13 @@ test('failed completion remains retryable without opening a detail modal', async
 
 test('domain and status controls filter the actual board and preserve search', async () => {
  const s = setup([
-  todo({title: 'Blux open'}), todo({title: 'Blux doing', status: 'doing'}), todo({title: 'Blux done', status: 'done'}),
+  todo({title: 'Blux open'}), todo({title: 'Blux doing', status: 'doing'}), todo({path: 'blux-done.md', title: 'Blux done', status: 'done'}),
   todo({title: 'Course waiting', category: '课程/测试课程', domain: 'academic', status: 'waiting'}),
-  todo({title: 'Course done', category: '课程/测试课程', domain: 'academic', status: 'done'}),
+  todo({path: 'course-done.md', title: 'Course done', category: '课程/测试课程', domain: 'academic', status: 'done'}),
   todo({title: 'Archived', status: 'archived'})
- ]); s.view.render();
+ ]);
+ s.plugin.settings = { doneRetention: { scopes: { all: { mode: 'manual', days: 7, cutoff: '', resetAt: 0, hidden: ['blux-done.md', 'course-done.md'] } }, doneAt: {} } };
+ s.view.render();
  assert.deepEqual(titles(s.root), ['Blux doing', 'Blux open', 'Course waiting']);
  await button(s.root, '课程').fire('click'); assert.deepEqual(titles(s.root), ['Course waiting']);
  await button(s.root, '已完成').fire('click'); assert.deepEqual(titles(s.root), ['Course done']);
@@ -1429,7 +1432,7 @@ test('scoped note sibling-vs-child ghost uses zero-shift sibling slot, widened c
  assert.deepEqual({...cdNote.parent}, {kind: 'note', key: 'nSide'}, 'note cycle guard preserves parent');
 });
 
-test('done-retention unifies task cards and text notes across show-all, hide-all, weekly report reset, and single-note context hide', async () => {
+test('done 4-state display: weekly report turns black-strike into gray-strike and Ctrl+E toggles transparent pending hide until cursor leaves', async () => {
  const now = Date.now();
  const oldDone = todo({path: 'SnC/待办/课题与任务/上周任务.md', title: '上周任务', status: 'done', category: 'SnC/课题与任务', domain: 'research', updated: '2026-11-20'});
  const openTask = todo({path: 'SnC/待办/课题与任务/本周任务.md', title: '本周任务', status: 'todo', category: 'SnC/课题与任务', domain: 'research'});
@@ -1452,55 +1455,72 @@ test('done-retention unifies task cards and text notes across show-all, hide-all
  };
  s.view.render();
 
- const noteIds = () => s.root.querySelectorAll('.jv-scoped-note,.jv-note').map(n => n.dataset.noteId);
- const cardPaths = () => s.root.querySelectorAll('.jv-card').map(c => c.dataset.todoPath);
+ const noteWrap = id => s.root.querySelectorAll('.jv-scoped-note,.jv-note').find(n => n.dataset.noteId === id);
+ const cardEl = p => s.root.querySelectorAll('.jv-card').find(c => c.dataset.todoPath === p);
 
- // 1. Last week's done task and legacy done note before resetAt are hidden in manual mode.
- assert.equal(cardPaths().includes(oldDone.path), false, 'old done task hidden after report reset');
- assert.equal(noteIds().includes('nLegacyDone'), false, 'legacy done note hidden after report reset');
- assert.equal(noteIds().includes('nThisWeek'), true);
+ // 1. Non-this-week done task & legacy done note STAY visible in gray-strike (is-done-prior), never auto-hidden.
+ assert.ok(cardEl(oldDone.path)?.classList.contains('is-done-prior'), 'old done task renders as prior (gray strike)');
+ assert.ok(noteWrap('nLegacyDone')?.classList.contains('is-done-prior'), 'legacy done note renders as prior (gray strike)');
+ assert.equal(cardEl(openTask.path)?.classList.contains('is-done'), false, 'open task has no done class');
 
- // 2. Checking off this week's note keeps it visible and surfaces the 已汇报 · 1 button.
+ // 2. Checking off a note AFTER resetAt marks it as this-week (is-done-week, black strike) and counts it in 已完成组会汇报 · 1.
  await s.view.toggleMapNoteDone(s.view.todoNotes.find(n => n.id === 'nThisWeek'));
- assert.equal(noteIds().includes('nThisWeek'), true, 'newly checked note stays visible for this week');
+ assert.ok(noteWrap('nThisWeek')?.classList.contains('is-done-week'), 'newly checked note renders as week (black strike)');
  const resetBtn = s.root.querySelector('.jv-done-reset');
- assert.ok(resetBtn && resetBtn.textContent.includes('已汇报 · 1'), 'reported button counts retained done text notes');
+ assert.ok(resetBtn && resetBtn.textContent.includes('已完成组会汇报 · 1'), 'weekly report button counts week done items');
 
- // 3. Right-clicking a done note offers 隐藏此已完成项 and hides only that note.
- s.menus.length = 0;
- s.view.mapNoteMenu(s.view.todoNotes.find(n => n.id === 'nThisWeek'), {clientX: 10, clientY: 10});
- const hideItem = s.menus.at(-1).items.find(i => i.title === '隐藏此已完成项');
- assert.ok(hideItem, 'done note context menu exposes single-item hide');
- hideItem.cb();
- assert.equal(noteIds().includes('nThisWeek'), false, 'single-item hide removes only that done note');
+ // 3. Pressing Ctrl+E on an open card refuses to hide and shows Notice.
+ const openCardNode = cardEl(openTask.path);
+ s.view.mapSelect(openCardNode, {reveal: false});
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.equal(s.view.isDoneHidden(openTask.path, 'snc'), false);
+ assert.ok(s.notices.some(m => m.includes('已勾选完成')));
 
- // 4. Switching to 全部展示 shows all done tasks & notes (including previously hidden/reset ones).
- const trigger = s.root.querySelector('.jv-done-trigger');
- await trigger.fire('click');
- const showAllBtn = s.root.querySelectorAll('.jv-done-opt').find(b => b.textContent.includes('全部展示'));
- assert.ok(showAllBtn, 'popover includes 全部展示 preset');
- await showAllBtn.fire('click');
- assert.equal(cardPaths().includes(oldDone.path), true, 'show-all displays old done task');
- assert.equal(noteIds().includes('nLegacyDone'), true, 'show-all displays legacy done note');
- assert.equal(noteIds().includes('nThisWeek'), true, 'show-all displays individually hidden note');
+ // 4. Pressing Ctrl+E on this-week done note turns it transparent (is-hide-pending) while KEEPING it visible in place!
+ const weekHead = noteWrap('nThisWeek').querySelector('.jv-mind-domain-head');
+ s.view.mapSelect(weekHead, {reveal: false});
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.equal(s.view.isDoneHidden('note:nThisWeek', 'snc'), true, 'hidden flag persisted immediately');
+ assert.ok(noteWrap('nThisWeek'), 'card stays visible while cursor is still on it');
+ assert.ok(noteWrap('nThisWeek').classList.contains('is-hide-pending'), 'card turns transparent while pending hide');
 
- // 5. Clicking 已汇报 from 全部展示 switches back to manual mode and collapses all current done items.
- const resetAllBtn = s.root.querySelector('.jv-done-reset');
- assert.ok(resetAllBtn && resetAllBtn.textContent.includes('已汇报 · 3'));
- await resetAllBtn.fire('click');
- assert.equal(s.view.doneRule('snc').mode, 'manual');
- assert.equal(cardPaths().includes(oldDone.path), false);
- assert.equal(noteIds().includes('nLegacyDone'), false);
- assert.equal(noteIds().includes('nThisWeek'), false);
+ // 5. Pressing Ctrl+E a second time BEFORE moving away cancels hiding and restores black-strike (is-done-week)!
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.equal(s.view.isDoneHidden('note:nThisWeek', 'snc'), false);
+ assert.equal(noteWrap('nThisWeek').classList.contains('is-hide-pending'), false);
+ assert.ok(noteWrap('nThisWeek').classList.contains('is-done-week'));
 
- // 6. Switching to 全部隐藏 hides every done item immediately.
- await s.root.querySelector('.jv-done-trigger').fire('click');
- const hideAllBtn = s.root.querySelectorAll('.jv-done-opt').find(b => b.textContent.includes('全部隐藏'));
- assert.ok(hideAllBtn, 'popover includes 全部隐藏 preset');
- await hideAllBtn.fire('click');
- assert.equal(s.view.doneRule('snc').mode, 'none');
- assert.equal(cardPaths().includes(oldDone.path), false);
- assert.equal(noteIds().includes('nLegacyDone'), false);
+ // 6. Pressing Ctrl+E again, then moving selection cursor away formally hides the note!
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.ok(noteWrap('nThisWeek').classList.contains('is-hide-pending'));
+ s.view.mapSelect(cardEl(openTask.path), {reveal: false});
+ assert.equal(noteWrap('nThisWeek'), undefined, 'moving selection away formally hides the pending card');
+
+ // 7. Ctrl+E on a gray prior-week task card turns it transparent, and mouseleave formally hides it!
+ const oldCardNode = cardEl(oldDone.path);
+ s.view.mapSelect(oldCardNode, {reveal: false});
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.ok(cardEl(oldDone.path).classList.contains('is-hide-pending'), 'prior gray card becomes transparent on Ctrl+E');
+ await cardEl(oldDone.path).fire('mouseleave');
+ assert.equal(cardEl(oldDone.path), undefined, 'mouseleave formally hides the pending card');
+
+ // 8. Toggling 显示已隐藏 shows both hidden items in transparent is-done-hidden state, and Ctrl+E unhides them!
+ const showHiddenBtn = s.root.querySelector('.jv-done-trigger');
+ assert.ok(showHiddenBtn && showHiddenBtn.textContent.includes('显示已隐藏（2）'));
+ await showHiddenBtn.fire('click');
+ assert.ok(noteWrap('nThisWeek')?.classList.contains('is-done-hidden'));
+ assert.ok(cardEl(oldDone.path)?.classList.contains('is-done-hidden'));
+
+ // Unhide nThisWeek with Ctrl+E while viewing hidden items -> returns to is-done-week
+ s.view.mapSelect(noteWrap('nThisWeek').querySelector('.jv-mind-domain-head'), {reveal: false});
+ await s.root.querySelector('.jv-task-tree').fire('keydown', {key: 'e', ctrlKey: true});
+ assert.equal(s.view.isDoneHidden('note:nThisWeek', 'snc'), false);
+ assert.ok(noteWrap('nThisWeek').classList.contains('is-done-week'));
+
+ // 9. Clicking 已完成组会汇报 starts a new week: nThisWeek turns from black (is-done-week) to gray (is-done-prior), staying visible!
+ await s.root.querySelector('.jv-done-reset').fire('click');
+ assert.ok(noteWrap('nThisWeek')?.classList.contains('is-done-prior'), 'after weekly report, previously black item turns gray and stays visible');
+ assert.equal(s.root.querySelector('.jv-done-reset').textContent, '已完成组会汇报');
 });
 
 test('scoped todo board decouples mindmap placement from file path and category', () => {
