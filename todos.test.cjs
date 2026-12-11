@@ -519,7 +519,7 @@ test('BluxOb cards load as first-class todos, support full frontmatter & H1 writ
     await fs.mkdir(path.join(folderA, '产出'), { recursive: true });
     await fs.writeFile(path.join(root, relA), '# 机械鼠关键点\n\n卡片：本地任务\n\n## 当前进度\n正文必须完整保留。\n');
     await fs.writeFile(path.join(folderA, '产出', 'notes.md'), '# 无关产出\n');
-    await fs.symlink(folderA, path.join(root, '项目/Witness Engine/任务/Symlink'));
+    await fs.symlink(folderA, path.join(root, '项目/Witness Engine/任务/Symlink'), process.platform === 'win32' ? 'junction' : undefined);
 
     const relB = '项目/待归类/任务/Stanford 演示准备/Stanford 演示准备.md';
     await fs.mkdir(path.join(root, '项目/待归类/任务/Stanford 演示准备'), { recursive: true });

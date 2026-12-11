@@ -333,7 +333,10 @@ test('failed trash does not rewrite a scratch note or mask the error', async()=>
 
 test('Blux work document uses its template, appears in the project and rejects duplicates', async () => {
   const fs = require('node:fs');
-  const template = fs.readFileSync(__dirname + '/../../../Obsidian/模板/Blux工作文档模板.md', 'utf8');
+  const tplPath = __dirname + '/../../../Obsidian/模板/Blux工作文档模板.md';
+  const template = fs.existsSync(tplPath)
+    ? fs.readFileSync(tplPath, 'utf8')
+    : '# 工作文档标题\n\n## 正文\n\n\n## 相关资料\n';
   const {data, vault, contents} = mockVault({'Obsidian/模板/Blux工作文档模板.md': template});
   await vault.createFolder('1-Projects/2026-01-12 Blux Inc');
   const file = await data.createNote('blux', '产品方案');
