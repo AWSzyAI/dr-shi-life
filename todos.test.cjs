@@ -671,6 +671,48 @@ test('saveNotes and loadNotes preserve done: true on checked mindmap text nodes 
   assert.equal('done' in loaded[1], false);
 });
 
+test('loadNotes does not clobber newer saveNotes mapMeta during concurrent read or corrupt JSON', async () => {
+  const m = mockVault({});
+  let disk = JSON.stringify({
+    nodes: [{ id: 'nWeekly', text: '周会', parent: { kind: 'domain', key: 'blux' } }],
+    placements: {}
+  });
+  let releaseRead;
+  let blockNextRead = false;
+  m.app.vault.adapter = {
+    exists: async () => true,
+    read: async () => {
+      if (blockNextRead) {
+        blockNextRead = false;
+        const snapshot = disk;
+        await new Promise(resolve => { releaseRead = resolve; });
+        return snapshot;
+      }
+      return disk;
+    },
+    write: async (_p, body) => { disk = body; }
+  };
+
+  await m.data.loadNotes();
+  blockNextRead = true;
+  const staleLoad = m.data.loadNotes();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // While staleLoad is mid-read, saveNotes writes a new placement.
+  m.data.mapMeta.placements['待办/Blux/2026-12-09 Blux周会汇报.md'] = 'nWeekly';
+  await m.data.saveNotes([{ id: 'nWeekly', text: '周会', parent: { kind: 'domain', key: 'blux' } }]);
+
+  // Stale read completes after saveNotes: it must not overwrite the newer placement.
+  releaseRead();
+  await staleLoad;
+  assert.equal(m.data.mapMeta.placements['待办/Blux/2026-12-09 Blux周会汇报.md'], 'nWeekly');
+
+  // Corrupt JSON read returns null without wiping existing in-memory mapMeta.
+  disk = '{corrupt';
+  assert.equal(await m.data.loadNotes(), null);
+  assert.equal(m.data.mapMeta.placements['待办/Blux/2026-12-09 Blux周会汇报.md'], 'nWeekly');
+});
+
 test('validCanvasPath, setCanvas, and ensureCanvas manage Excalidraw/待办 templates and POSIX frontmatter bindings', async () => {
   const { validCanvasPath, EXCALIDRAW_TODO_ROOT, BLANK_EXCALIDRAW_TEMPLATE } = require('./todos.js');
   assert.equal(validCanvasPath('Excalidraw/待办/任务一.excalidraw.md'), 'Excalidraw/待办/任务一.excalidraw.md');
