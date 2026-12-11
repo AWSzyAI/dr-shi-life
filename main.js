@@ -9604,13 +9604,13 @@ const __todoViewMethods = {
     }
     this.render();
   },
-  async saveMapNotes() {
+  async saveMapNotes(opts = {}) {
     if (!Array.isArray(this.todoNotes)) throw new Error('待办/导图节点.json 读取失败，先修好这个文件再编辑导图节点。');
     if (this.collapsedSaveTimers?.has('todo')) { clearTimeout(this.collapsedSaveTimers.get('todo')); this.collapsedSaveTimers.delete('todo'); }
     if (this.todoCollapsed) this.mapMeta().collapsed = [...this.todoCollapsed];
     this.mapMeta().doneRetention = this.serializeDoneRetention();
     this.ignoreModifyPath(this.plugin.todos.notesPath, 1500);
-    await this.plugin.todos.saveNotes(this.todoNotes);
+    await this.plugin.todos.saveNotes(this.todoNotes, opts);
   },
   async pasteMapNodes(node, text) {
     const parent = node.dataset.kind === 'root' ? (node.dataset.scopeDomain ? {kind: 'domain', key: node.dataset.scopeDomain} : null) : (this.mapItem(node) ? this.mapRef(this.mapItem(node)) : null);
@@ -9640,7 +9640,7 @@ const __todoViewMethods = {
     const parent = note.parent, placements = this.mapMeta().placements;
     for (const [path, id] of Object.entries(placements)) if (ids.has(id)) delete placements[path];
     this.todoNotes = this.todoNotes.filter(n => !ids.has(n.id));
-    await this.saveMapNotes();
+    await this.saveMapNotes({force: true});
     const scoped = Boolean(todoScopeForRoute(this.route));
     this.todoSel = parent?.kind === 'note' ? {kind: 'note', key: parent.key} : parent?.kind === 'domain' ? (scoped ? {kind: 'root', key: 'root'} : {kind: 'domain', key: parent.key}) : parent;
     this.render();
