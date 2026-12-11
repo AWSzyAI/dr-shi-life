@@ -537,6 +537,21 @@ function getInlineFoldStore(plugin, app) {
   return new InlineMindmapFoldStore(app, null);
 }
 
+const MAX_INLINE_WHEEL_ZOOM_EXP = 0.2;
+
+function wheelZoomFactor(event) {
+  const rawY = Number(event?.deltaY);
+  if (!Number.isFinite(rawY) || rawY === 0) return 1;
+  const mode = event?.deltaMode || 0;
+  const px = mode === 1 ? rawY * 32 : mode === 2 ? rawY * 100 : rawY;
+  const abs = Math.abs(px);
+  const sign = -Math.sign(px);
+  const exp = event?.ctrlKey
+    ? sign * MAX_INLINE_WHEEL_ZOOM_EXP * (abs / (abs + 22))
+    : Math.max(-MAX_INLINE_WHEEL_ZOOM_EXP, Math.min(MAX_INLINE_WHEEL_ZOOM_EXP, -px * 0.0018));
+  return Math.exp(exp);
+}
+
 function renderInlineMindmap({ plugin, app, source, container, ctx, setIcon, Notice }) {
   const doc = container.ownerDocument;
   const sourcePath = ctx?.sourcePath || '';
@@ -1284,7 +1299,8 @@ function renderInlineMindmap({ plugin, app, source, container, ctx, setIcon, Not
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (map.clientHeight || 400) : 1;
     if (e.ctrlKey || e.metaKey) {
       if (e.ctrlKey && (gesturePinch || Date.now() - lastGestureZoomAt < 80)) return;
-      zoomAt(state.view.k * Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.012 : 0.002)), e.clientX - r.left, e.clientY - r.top);
+      const factor = wheelZoomFactor(e);
+      if (factor !== 1) zoomAt(state.view.k * factor, e.clientX - r.left, e.clientY - r.top);
     } else {
       const rawX = Number(e.deltaX) || 0;
       const rawY = Number(e.deltaY) || 0;
@@ -1461,5 +1477,6 @@ module.exports = {
   findParentAndIndex,
   replaceMindmapBlock,
   isFullpageMindmapNote,
+  wheelZoomFactor,
   renderInlineMindmap
 };

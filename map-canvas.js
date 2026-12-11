@@ -5,6 +5,9 @@
 // floating + overlay, inline stage editor, drag edge-pan, and outline paste).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const MAX_WHEEL_ZOOM_EXP = 0.2;
+const installedGestures = new WeakMap();
+const installedTreeCanvases = new WeakMap();
 
 function stageBox(stage, node) {
   const base = stage.getBoundingClientRect();
@@ -105,6 +108,7 @@ function installCanvasGestures({
   pinchIgnoreSelector = '.jv-map-zoom,.jv-md-zoom,.jv-kg-zoom,input,textarea,select',
   onCancelDrag
 }) {
+  if (element && installedGestures.has(element)) return installedGestures.get(element);
   let touchPinch = null;
   let pointerPinch = null;
   let gesturePinch = null;
@@ -302,11 +306,26 @@ function installCanvasGestures({
     }
   }, true);
 
-  return {
+  const api = {
     isPinching: () => Boolean(touchPinch || pointerPinch || waitTouchLift || touchPointers.size >= 2),
     shouldSkipCtrlWheel: () => Boolean(gesturePinch || Date.now() - lastGestureZoomAt < 80),
     markSuppressClick: (ms = 300) => { suppressClickUntil = Date.now() + ms; }
   };
+  if (element) installedGestures.set(element, api);
+  return api;
+}
+
+function wheelZoomFactor(event) {
+  const rawY = Number(event?.deltaY);
+  if (!Number.isFinite(rawY) || rawY === 0) return 1;
+  const mode = event?.deltaMode || 0;
+  const px = mode === 1 ? rawY * 32 : mode === 2 ? rawY * 100 : rawY;
+  const abs = Math.abs(px);
+  const sign = -Math.sign(px);
+  const exp = event?.ctrlKey
+    ? sign * MAX_WHEEL_ZOOM_EXP * (abs / (abs + 22))
+    : Math.max(-MAX_WHEEL_ZOOM_EXP, Math.min(MAX_WHEEL_ZOOM_EXP, -px * 0.0018));
+  return Math.exp(exp);
 }
 
 function wheelPanDelta(event, pageSize = 400) {
@@ -333,6 +352,11 @@ function installTreeCanvas({
   btn
 }) {
   if (typeof document === 'undefined' || !document.createElementNS || !map?.getBoundingClientRect) return null;
+  if (installedTreeCanvases.has(map)) {
+    const existing = installedTreeCanvases.get(map);
+    existing?.refreshActive?.();
+    return existing;
+  }
   const stage = map.querySelector('.jv-map-stage') || map;
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'jv-map-links');
@@ -366,6 +390,7 @@ function installTreeCanvas({
   }
 
   if (stage === map) {
+    installedTreeCanvases.set(map, null);
     scheduleLinks();
     return null;
   }
@@ -452,10 +477,10 @@ function installTreeCanvas({
     event.preventDefault();
     event.stopPropagation?.();
     const r = map.getBoundingClientRect();
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (map.clientHeight || 400) : 1;
     if (event.ctrlKey || event.metaKey) {
       if (event.ctrlKey && gestures.shouldSkipCtrlWheel()) return;
-      zoomAt(view.k * Math.exp(-event.deltaY * unit * (event.ctrlKey ? 0.012 : 0.002)), event.clientX - r.left, event.clientY - r.top);
+      const factor = wheelZoomFactor(event);
+      if (factor !== 1) zoomAt(view.k * factor, event.clientX - r.left, event.clientY - r.top);
     } else {
       const { dx, dy } = wheelPanDelta(event, map.clientHeight || 400);
       view.x -= dx;
@@ -500,6 +525,7 @@ function installTreeCanvas({
   });
 
   const handle = { map, stage, svg, view, apply, fit, active, refreshActive };
+  installedTreeCanvases.set(map, handle);
   onSetupEditing?.(handle);
 
   const settle = () => { refreshActive(); if (view.touched) apply(); else fit(); };
@@ -686,6 +712,7 @@ function parseOutlineText(text, rootRef, { maxLines = 200, maxLen = 500, childKi
 module.exports = {
   stageBox,
   drawTreeLinks,
+  wheelZoomFactor,
   wheelPanDelta,
   installCanvasGestures,
   installTreeCanvas,

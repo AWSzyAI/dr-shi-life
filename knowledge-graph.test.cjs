@@ -356,4 +356,23 @@ test('knowledge graph schema, top-level 总画布 toolbar button, node canvas, a
   app.plugins = { plugins: {} };
   await topCanvasBtn.fire('click');
   assert.ok(notices.some(msg => String(msg).includes('Excalidraw')));
+
+  // Knowledge Graph Ctrl+wheel uses bounded wheelZoomFactor (no 75% -> 240% jump on Windows ±120 notch)
+  const canvas = root.querySelector('canvas');
+  assert.ok(canvas, 'kgraph canvas should exist');
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 });
+  view.kgraphCam.k = 0.75;
+  view.kgraphCam.x = 0;
+  view.kgraphCam.y = 0;
+  view.kgraphCam.initialized = true;
+  await canvas.fire('wheel', { ctrlKey: true, deltaY: -120, deltaMode: 0, clientX: 400, clientY: 300 });
+  assert.ok(view.kgraphCam.k > 0.85 && view.kgraphCam.k < 0.95, `expected bounded kgraph Ctrl+wheel zoom from 75%, got ${(view.kgraphCam.k * 100).toFixed(1)}%`);
+  await canvas.fire('wheel', { ctrlKey: true, deltaY: 120, deltaMode: 0, clientX: 400, clientY: 300 });
+  assert.ok(Math.abs(view.kgraphCam.k - 0.75) < 1e-6, `expected reversible kgraph Ctrl+wheel zoom back to 75%, got ${view.kgraphCam.k}`);
+  await canvas.fire('wheel', { ctrlKey: true, deltaY: -1, deltaMode: 2, clientX: 400, clientY: 300 });
+  assert.ok(view.kgraphCam.k > 0.84 && view.kgraphCam.k < 0.94, `expected bounded kgraph page-mode zoom, got ${(view.kgraphCam.k * 100).toFixed(1)}%`);
+  // Zero deltaY must be a no-op
+  const kBeforeZero = view.kgraphCam.k;
+  await canvas.fire('wheel', { ctrlKey: false, deltaY: 0, deltaMode: 0, clientX: 400, clientY: 300 });
+  assert.equal(view.kgraphCam.k, kBeforeZero);
 });
