@@ -1,10 +1,10 @@
 # Dr.Shi Life
 
-为一个特定 Obsidian 库写的个人仪表盘插件（私有仓库）：待办卡片、思维导图看板、时间轴、重要×紧急四象限、日记入口、图片整理。
+为一个特定 Obsidian 库写的个人仪表盘插件：待办卡片、思维导图看板、时间轴、重要×紧急四象限、日记入口、图片整理。
 
 ## 安装
 
-把 `main.js`、`manifest.json`、`styles.css` 放进库的 `.obsidian/plugins/dr-shi-life/`，在设置里启用。也可以用 BRAT 从本仓库的 Release 安装（私有仓库需要在 BRAT 里填 GitHub token）。
+推荐通过 [BRAT](https://github.com/TfTHacker/obsidian42-brat) 直接添加公开仓库 `AWSzyAI/dr-shi-life` 进行安装与自动更新（无需 GitHub token）；也可以手动将 Release 中的 `main.js`、`manifest.json`、`styles.css` 放进库的 `.obsidian/plugins/dr-shi-life/`，在设置里启用。
 
 ## 个人配置
 
