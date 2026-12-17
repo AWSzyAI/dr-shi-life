@@ -1,0 +1,11 @@
+scripts:
+  setup: node build.cjs
+
+environmentRecipes:
+  - id: direct-ssh
+    name: Dr.Shi Life (SSH)
+    create: .\scripts\orca-vm\create.cmd
+    destroy: none
+    passEnv: [SSH_AUTH_SOCK]
+    timeoutSeconds:
+      create: 180
